@@ -1,0 +1,166 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Baloo 2";
+  src: url("/src/assets/fonts/baloo_2.ttf") format("truetype");
+  font-weight: 400 800;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Nunito";
+  src: url("/src/assets/fonts/nunito.ttf") format("truetype");
+  font-weight: 400 800;
+  font-display: swap;
+}
+
+:root {
+  /* Exact Boli-Guru Android Color.kt Palette */
+  --bg-marigold: #e65100;
+  --bg-marigold-bright: #ff6f00;
+  --bg-marigold-end: #ff8f00;
+  --bg-marigold-container: #ffe5cc;
+  --bg-on-marigold-container: #4a1900;
+
+  --bg-peacock: #00796b;
+  --bg-peacock-bright: #009688;
+  --bg-peacock-container: #cff4ee;
+  --bg-on-peacock-container: #00332c;
+
+  --bg-banyan: #2e7d32;
+  --bg-banyan-container: #d7f5d9;
+  --bg-on-banyan-container: #0c3810;
+
+  --bg-turmeric: #f59e0b;
+  --bg-turmeric-deep: #b45309;
+  --bg-turmeric-container: #fff3c4;
+  --bg-on-turmeric-container: #4a2e00;
+
+  --bg-berry: #8e24aa;
+  --bg-berry-container: #f3d8fa;
+  --bg-on-berry-container: #3a004d;
+
+  --bg-cream: #fff9f0;
+  --bg-surface: #ffffff;
+  --bg-surface-variant: #f7efe3;
+  --bg-ink: #1e293b;
+  --bg-muted: #526072;
+  --bg-border: #e6d8c5;
+  --bg-error: #c62828;
+  --bg-error-container: #ffdad6;
+}
+
+.dark {
+  --bg-cream: #171412;
+  --bg-surface: #221e1b;
+  --bg-surface-variant: #2f2925;
+  --bg-ink: #f7efe6;
+  --bg-muted: #c8bdb0;
+  --bg-border: #4b423b;
+  --bg-marigold-container: #4a2107;
+  --bg-on-marigold-container: #ffe5cc;
+  --bg-peacock-container: #063d35;
+  --bg-on-peacock-container: #cff4ee;
+  --bg-banyan-container: #123815;
+  --bg-on-banyan-container: #d7f5d9;
+  --bg-turmeric-container: #422b04;
+  --bg-on-turmeric-container: #fff3c4;
+  --bg-berry-container: #3a0e47;
+  --bg-on-berry-container: #f3d8fa;
+}
+
+@layer base {
+  html {
+    font-family: "Nunito", system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: linear-gradient(160deg, #f3e8d8 0%, #ede4d6 50%, #e5eef0 100%);
+    color: var(--bg-ink);
+  }
+
+  .dark body {
+    background: linear-gradient(160deg, #100e0c 0%, #171412 55%, #121c1b 100%);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Baloo 2", "Nunito", sans-serif;
+  }
+
+  code, pre, .font-mono {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Teacher Avatar Speaking Ring Animation */
+@keyframes boli-speak-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(230, 81, 0, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 11px rgba(230, 81, 0, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(230, 81, 0, 0);
+  }
+}
+
+.boli-speaking-ring {
+  animation: boli-speak-ring 1.35s ease-out infinite;
+  border-color: #e65100 !important;
+}
+
+/* Visible focus rings & Android TalkBack active selection cursor */
+:focus-visible {
+  outline: 2.5px solid #e65100;
+  outline-offset: 2px;
+}
+
+.talkback-enabled [data-tb-selected="true"] {
+  outline: 3.5px solid #00796b !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(0, 121, 107, 0.18);
+}
+
+.dark.talkback-enabled [data-tb-selected="true"] {
+  outline: 3.5px solid #f59e0b !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.25);
+}
+
+/* Accessible Range Slider */
+input[type='range'].boli-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--bg-border);
+  cursor: pointer;
+}
+
+input[type='range'].boli-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #e65100;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 5px rgba(74, 25, 0, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

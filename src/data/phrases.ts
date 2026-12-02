@@ -1,0 +1,190 @@
+import {LanguageOption, PhraseItem} from '../types/speech';
+
+export const SUPPORTED_LANGUAGES: LanguageOption[] = [
+  {
+    code: 'en-IN',
+    label: 'English (India)',
+    nativeName: 'English',
+    sampleText:
+      'Welcome to Boli-Guru. Tap speak to hear natural speech synthesis, or enable TalkBack for guided screen reading.',
+  },
+  {
+    code: 'hi-IN',
+    label: 'Hindi',
+    nativeName: 'हिन्दी',
+    sampleText:
+      'नमस्ते, बोली-गुरु में आपका स्वागत है। आप यहाँ स्पष्ट उच्चारण सुन सकते हैं और बोलकर अभ्यास कर सकते हैं।',
+  },
+  {
+    code: 'mr-IN',
+    label: 'Marathi',
+    nativeName: 'मराठी',
+    sampleText:
+      'नमस्कार, बोली-गुरू मध्ये आपले स्वागत आहे. तुम्ही येथे स्पष्ट उच्चारण ऐकू शकता आणि सराव करू शकता.',
+  },
+  {
+    code: 'gu-IN',
+    label: 'Gujarati',
+    nativeName: 'ગુજરાતી',
+    sampleText:
+      'નમસ્તે, બોલી-ગુરુમાં તમારું સ્વાગત છે. અહીં તમે સ્પષ્ટ ઉચ્ચારણ સાંભળી શકો છો.',
+  },
+  {
+    code: 'ta-IN',
+    label: 'Tamil',
+    nativeName: 'தமிழ்',
+    sampleText:
+      'வணக்கம், போலி-குருவுக்கு வரவேற்கிறோம். இங்கே தெளிவான உச்சரிப்பைக் கேட்டுப் பயிற்சி செய்யலாம்.',
+  },
+  {
+    code: 'te-IN',
+    label: 'Telugu',
+    nativeName: 'తెలుగు',
+    sampleText:
+      'నమస్కారం, బోలి-గురుకు స్వాగతం. మీరు ఇక్కడ స్పష్టమైన ఉచ్చారణను వినవచ్చు మరియు సాధన చేయవచ్చు.',
+  },
+  {
+    code: 'bn-IN',
+    label: 'Bengali',
+    nativeName: 'বাংলা',
+    sampleText:
+      'নমস্কার, বলি-গুরুতে আপনাকে স্বাগতম। এখানে আপনি স্পষ্ট উচ্চারণ শুনতে এবং অনুশীলন করতে পারেন।',
+  },
+  {
+    code: 'kn-IN',
+    label: 'Kannada',
+    nativeName: 'ಕನ್ನಡ',
+    sampleText:
+      'ನಮಸ್ಕಾರ, ಬೋಲಿ-ಗುರುಗೆ ಸ್ವಾಗತ. ಇಲ್ಲಿ ನೀವು ಸ್ಪಷ್ಟವಾದ ಉಚ್ಚಾರಣೆಯನ್ನು ಕೇಳಿ ಅಭ್ಯಾಸ ಮಾಡಬಹುದು.',
+  },
+  {
+    code: 'en-US',
+    label: 'English (US)',
+    nativeName: 'English (US)',
+    sampleText:
+      'Clear communication builds confidence. Practice speaking at a steady pace and listen back to refine your pronunciation.',
+  },
+];
+
+export const DEFAULT_PHRASES: PhraseItem[] = [
+  {
+    id: 'p-hi-1',
+    languageCode: 'hi-IN',
+    languageLabel: 'Hindi',
+    category: 'Greetings',
+    text: 'नमस्ते, आप कैसे हैं?',
+    transliteration: 'Namaste, aap kaise hain?',
+    translation: 'Hello, how are you?',
+    tip: 'Keep the final nasal sound soft on "hain".',
+    favorite: true,
+  },
+  {
+    id: 'p-hi-2',
+    languageCode: 'hi-IN',
+    languageLabel: 'Hindi',
+    category: 'Daily Needs',
+    text: 'कृपया थोड़ा धीरे बोलिए।',
+    transliteration: 'Kripaya thoda dheere boliye.',
+    translation: 'Please speak a little more slowly.',
+    tip: 'Pause slightly after "Kripaya" for natural cadence.',
+    favorite: true,
+  },
+  {
+    id: 'p-hi-3',
+    languageCode: 'hi-IN',
+    languageLabel: 'Hindi',
+    category: 'Navigation & Help',
+    text: 'क्या आप मेरी मदद कर सकते हैं?',
+    transliteration: 'Kya aap meri madad kar sakte hain?',
+    translation: 'Could you please help me?',
+    tip: 'Raise intonation gently at the end for a polite question.',
+  },
+  {
+    id: 'p-en-1',
+    languageCode: 'en-IN',
+    languageLabel: 'English (India)',
+    category: 'Greetings',
+    text: 'Good morning! Let us begin today’s speaking session.',
+    translation: 'Warm opening phrase for daily speech practice.',
+    tip: 'Articulate each consonant cleanly without rushing.',
+    favorite: true,
+  },
+  {
+    id: 'p-en-2',
+    languageCode: 'en-IN',
+    languageLabel: 'English (India)',
+    category: 'Navigation & Help',
+    text: 'Please repeat the instructions one step at a time.',
+    translation: 'Helpful assistive prompt for clear step-by-step guidance.',
+    tip: 'Stress "one step" for clarity.',
+  },
+  {
+    id: 'p-en-3',
+    languageCode: 'en-IN',
+    languageLabel: 'English (India)',
+    category: 'Learning & Practice',
+    text: 'The quick voice reads clearly when every syllable is balanced.',
+    translation: 'Articulation and pacing warm-up sentence.',
+    tip: 'Try at 0.85x speed first, then return to 1.0x.',
+  },
+  {
+    id: 'p-mr-1',
+    languageCode: 'mr-IN',
+    languageLabel: 'Marathi',
+    category: 'Greetings',
+    text: 'नमस्कार, तुम्ही कसे आहात?',
+    transliteration: 'Namaskar, tumhi kase aahat?',
+    translation: 'Hello, how are you?',
+    tip: 'Pronounce the long "aa" clearly in "aahat".',
+  },
+  {
+    id: 'p-mr-2',
+    languageCode: 'mr-IN',
+    languageLabel: 'Marathi',
+    category: 'Daily Needs',
+    text: 'मला थोडे पाणी मिळेल का?',
+    transliteration: 'Mala thode pani milel ka?',
+    translation: 'Could I have some water?',
+    tip: 'Use a gentle rising tone on "ka".',
+  },
+  {
+    id: 'p-ta-1',
+    languageCode: 'ta-IN',
+    languageLabel: 'Tamil',
+    category: 'Greetings',
+    text: 'வணக்கம், நீங்கள் எப்படி இருக்கிறீர்கள்?',
+    transliteration: 'Vanakkam, neengal eppadi irukkireergal?',
+    translation: 'Hello, how are you?',
+    tip: 'Hold the double "kk" sound gently in "Vanakkam".',
+  },
+  {
+    id: 'p-te-1',
+    languageCode: 'te-IN',
+    languageLabel: 'Telugu',
+    category: 'Daily Needs',
+    text: 'దయచేసి మళ్ళీ చెప్పండి.',
+    transliteration: 'Dayachesi malli cheppandi.',
+    translation: 'Please say that again.',
+    tip: 'Keep vowels open and rounded.',
+  },
+  {
+    id: 'p-bn-1',
+    languageCode: 'bn-IN',
+    languageLabel: 'Bengali',
+    category: 'Greetings',
+    text: 'নমস্কার, আপনি কেমন আছেন?',
+    transliteration: 'Nomoshkar, apni kemon achen?',
+    translation: 'Hello, how are you?',
+    tip: 'Soft rounded "o" in the opening syllable.',
+  },
+  {
+    id: 'p-gu-1',
+    languageCode: 'gu-IN',
+    languageLabel: 'Gujarati',
+    category: 'Navigation & Help',
+    text: 'માફ કરશો, આ રસ્તો ક્યાં જાય છે?',
+    transliteration: 'Maaf karsho, aa rasto kyaan jaay chhe?',
+    translation: 'Excuse me, where does this road go?',
+    tip: 'Clear aspirated "chh" at the end.',
+  },
+];
