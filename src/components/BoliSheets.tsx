@@ -1,5 +1,5 @@
 import {Check, Search, X} from 'lucide-react';
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {
   ALL_INDIAN_BOARDS,
   BOLI_LANGUAGES,
@@ -208,6 +208,15 @@ export function EditStudentDialog({
   const [classLevel, setClassLevel] = useState(profile.classLevel);
   const [boardCode, setBoardCode] = useState(profile.boardCode);
   const [languageCode, setLanguageCode] = useState(profile.languageCode);
+
+  useEffect(() => {
+    if (open) {
+      setName(profile.childName);
+      setClassLevel(profile.classLevel);
+      setBoardCode(profile.boardCode);
+      setLanguageCode(profile.languageCode);
+    }
+  }, [open, profile]);
 
   if (!open) return null;
 

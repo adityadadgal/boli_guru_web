@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {BoliHomeScreen, BoliScreen} from './components/BoliHomeScreen';
 import {
   BoardPickerSheet,
@@ -30,6 +30,7 @@ import {useSpeechEngine} from './hooks/useSpeechEngine';
 
 const PROFILE_KEY = 'boliguru_profile_v3';
 const LESSONS_KEY = 'boliguru_offline_lessons_v3';
+const CHAPTERS_KEY = 'boliguru_chapters_v3';
 
 const DEFAULT_PROFILE: StudentProfile = {
   childName: 'Aarav',
@@ -65,7 +66,9 @@ export default function App() {
   const [profile, setProfile] = useState<StudentProfile>(() =>
     loadSaved<StudentProfile>(PROFILE_KEY, DEFAULT_PROFILE),
   );
-  const [chapters, setChapters] = useState<TextbookChapter[]>(DEFAULT_TEXTBOOK_CHAPTERS);
+  const [chapters, setChapters] = useState<TextbookChapter[]>(() =>
+    loadArray<TextbookChapter>(CHAPTERS_KEY, DEFAULT_TEXTBOOK_CHAPTERS),
+  );
   const [offlineLessons, setOfflineLessons] = useState<OfflineLessonRecord[]>(() =>
     loadArray<OfflineLessonRecord>(LESSONS_KEY, [
       {
@@ -82,6 +85,8 @@ export default function App() {
 
   const [lastSpokenText, setLastSpokenText] = useState('');
   const [quizTopic, setQuizTopic] = useState('Plants & Nature');
+  const [parentToast, setParentToast] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
 
   // Bottom sheets & dialogs
   const [boardSheetOpen, setBoardSheetOpen] = useState(false);
@@ -114,6 +119,33 @@ export default function App() {
     }
   }, [offlineLessons]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAPTERS_KEY, JSON.stringify(chapters));
+    } catch {
+      // ignore
+    }
+  }, [chapters]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showParentToast = useCallback((msg: string) => {
+    setParentToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setParentToast('');
+      toastTimerRef.current = null;
+    }, 3500);
+  }, []);
+
   const speechSettings = useMemo(
     () => ({
       languageCode: activeLanguage.bcp47,
@@ -128,24 +160,26 @@ export default function App() {
   const engine = useSpeechEngine(speechSettings);
 
   const speakBoliGuru = useCallback(
-    (text: string, bcp47?: string) => {
+    (text: string, bcp47?: string, languageName?: string) => {
       const clean = text.trim();
       if (!clean) return;
       setLastSpokenText(clean);
       engine.speak(clean, {
         languageCode: bcp47 || activeLanguage.bcp47,
+        languageName: languageName || activeLanguage.englishName,
         rate: 0.94,
         pitch: 1.0,
         volume: 1.0,
       });
     },
-    [activeLanguage.bcp47, engine],
+    [activeLanguage.bcp47, activeLanguage.englishName, engine],
   );
 
   const navigate = useCallback(
     (next: BoliScreen) => {
       engine.stopSpeaking();
       engine.stopListening();
+      engine.clearRecognitionError();
       setScreen(next);
     },
     [engine],
@@ -189,6 +223,7 @@ export default function App() {
             board={activeBoard}
             downloadedCount={downloadedCount}
             isSpeaking={engine.isSpeaking}
+            isLoadingSpeech={engine.isLoadingSpeech}
             lastSpokenText={lastSpokenText}
             onOpenBoardPicker={() => setBoardSheetOpen(true)}
             onOpenLanguagePicker={() => setLangSheetOpen(true)}
@@ -196,10 +231,13 @@ export default function App() {
               speakBoliGuru(
                 `${activeLanguage.greeting} ${activeLanguage.whatLearnedPrompt}`,
                 activeLanguage.bcp47,
+                activeLanguage.englishName,
               )
             }
             onStopSpeaking={engine.stopSpeaking}
-            onReplayLastSpoken={() => speakBoliGuru(lastSpokenText, activeLanguage.bcp47)}
+            onReplayLastSpoken={() =>
+              speakBoliGuru(lastSpokenText, activeLanguage.bcp47, activeLanguage.englishName)
+            }
             onNavigate={navigate}
           />
         )}
@@ -210,14 +248,19 @@ export default function App() {
             language={activeLanguage}
             board={activeBoard}
             isSpeaking={engine.isSpeaking}
+            isLoadingSpeech={engine.isLoadingSpeech}
             isListening={engine.isListening}
+            isTranscribing={engine.isTranscribing}
             sttSupported={engine.sttSupported}
             interimTranscript={engine.interimTranscript}
+            recognitionError={engine.recognitionError}
             audioLevels={engine.audioLevels}
+            onClearRecognitionError={engine.clearRecognitionError}
             onSpeak={speakBoliGuru}
             onStartListening={(onFinal) =>
               engine.startListening({
                 languageCode: activeLanguage.bcp47,
+                languageName: activeLanguage.englishName,
                 continuous: false,
                 onFinalResult: onFinal,
               })
@@ -233,6 +276,7 @@ export default function App() {
             profile={profile}
             language={activeLanguage}
             board={activeBoard}
+            isLoadingSpeech={engine.isLoadingSpeech}
             onSpeak={speakBoliGuru}
             onSaveLesson={handleSaveOfflineLesson}
             onBack={() => navigate('home')}
@@ -245,7 +289,10 @@ export default function App() {
             board={activeBoard}
             chapters={chapters}
             isListening={engine.isListening}
+            isTranscribing={engine.isTranscribing}
             sttSupported={engine.sttSupported}
+            recognitionError={engine.recognitionError}
+            onClearRecognitionError={engine.clearRecognitionError}
             onToggleDownload={(id) =>
               setChapters((prev) =>
                 prev.map((c) => (c.id === id ? {...c, downloaded: !c.downloaded} : c)),
@@ -253,7 +300,11 @@ export default function App() {
             }
             onSpeakChapter={(ch) => {
               const langObj = BOLI_LANGUAGES.find((l) => l.code === ch.languageCode);
-              speakBoliGuru(ch.recitationText, langObj?.bcp47 || activeLanguage.bcp47);
+              speakBoliGuru(
+                ch.recitationText,
+                langObj?.bcp47 || activeLanguage.bcp47,
+                langObj?.englishName || activeLanguage.englishName,
+              );
             }}
             onQuizChapter={(ch) => {
               setQuizTopic(ch.title);
@@ -262,6 +313,7 @@ export default function App() {
             onStartVoiceSearch={(onQuery) =>
               engine.startListening({
                 languageCode: activeLanguage.bcp47,
+                languageName: activeLanguage.englishName,
                 continuous: false,
                 onFinalResult: onQuery,
               })
@@ -278,12 +330,17 @@ export default function App() {
             board={activeBoard}
             initialTopic={quizTopic}
             isSpeaking={engine.isSpeaking}
+            isLoadingSpeech={engine.isLoadingSpeech}
             isListening={engine.isListening}
+            isTranscribing={engine.isTranscribing}
             sttSupported={engine.sttSupported}
+            recognitionError={engine.recognitionError}
+            onClearRecognitionError={engine.clearRecognitionError}
             onSpeak={speakBoliGuru}
             onStartListening={(onFinal) =>
               engine.startListening({
                 languageCode: activeLanguage.bcp47,
+                languageName: activeLanguage.englishName,
                 continuous: false,
                 onFinalResult: onFinal,
               })
@@ -314,11 +371,15 @@ export default function App() {
             profile={profile}
             language={activeLanguage}
             board={activeBoard}
+            toastMessage={parentToast}
+            isLoadingSpeech={engine.isLoadingSpeech}
             onSpeak={speakBoliGuru}
             onOpenEditDialog={() => setEditDialogOpen(true)}
             onResetAllData={() => {
               setProfile(DEFAULT_PROFILE);
               setOfflineLessons([]);
+              setChapters(DEFAULT_TEXTBOOK_CHAPTERS);
+              showParentToast('Student data and offline pack have been reset.');
             }}
             onBack={() => navigate('home')}
           />
@@ -342,7 +403,10 @@ export default function App() {
       <EditStudentDialog
         open={editDialogOpen}
         profile={profile}
-        onSave={(patch) => setProfile((prev) => ({...prev, ...patch}))}
+        onSave={(patch) => {
+          setProfile((prev) => ({...prev, ...patch}));
+          showParentToast('Student details updated and synced.');
+        }}
         onClose={() => setEditDialogOpen(false)}
       />
     </div>

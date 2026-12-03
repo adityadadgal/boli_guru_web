@@ -6,6 +6,7 @@ import {
   HelpCircle,
   Landmark,
   Languages,
+  Loader2,
   RotateCcw,
   Square,
   Star,
@@ -29,6 +30,7 @@ interface BoliHomeScreenProps {
   board: EducationBoard;
   downloadedCount: number;
   isSpeaking: boolean;
+  isLoadingSpeech: boolean;
   lastSpokenText: string;
   onOpenBoardPicker: () => void;
   onOpenLanguagePicker: () => void;
@@ -44,6 +46,7 @@ export function BoliHomeScreen({
   board,
   downloadedCount,
   isSpeaking,
+  isLoadingSpeech,
   lastSpokenText,
   onOpenBoardPicker,
   onOpenLanguagePicker,
@@ -137,21 +140,29 @@ export function BoliHomeScreen({
           aria-label="Listen to Boli-Guru greeting"
           className="grid h-12 w-12 shrink-0 place-items-center rounded-full text-[#E65100] transition-colors hover:bg-[#FFE5CC]/60 cursor-pointer"
         >
-          <Volume2 className="h-6 w-6" aria-hidden="true" />
+          {isLoadingSpeech ? (
+            <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+          ) : (
+            <Volume2 className="h-6 w-6" aria-hidden="true" />
+          )}
         </button>
       </div>
 
       {/* VoicePlaybackControlBar (Matches HomeScreen.kt) */}
-      {(isSpeaking || lastSpokenText) && (
+      {(isLoadingSpeech || isSpeaking || lastSpokenText) && (
         <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E65100]/25 bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
           <div className="min-w-0 flex-1">
             <span className="font-bold text-[#E65100]">
-              {isSpeaking ? 'Boli-Guru Speaking' : 'Last Spoken'}
+              {isLoadingSpeech
+                ? 'Preparing Boli-Guru Voice...'
+                : isSpeaking
+                  ? 'Boli-Guru Speaking'
+                  : 'Last Spoken'}
             </span>
             <p className="truncate text-[var(--bg-muted)]">{lastSpokenText}</p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {isSpeaking ? (
+            {isSpeaking || isLoadingSpeech ? (
               <button
                 type="button"
                 onClick={onStopSpeaking}

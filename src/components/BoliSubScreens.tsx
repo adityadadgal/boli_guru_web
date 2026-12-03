@@ -1,23 +1,26 @@
 import {
+  AlertCircle,
   ArrowLeft,
   BookOpen,
   CheckCircle2,
   Download,
+  Loader2,
   Lock,
   Mic,
   MicOff,
   Pencil,
   Send,
   Star,
+  Trophy,
   Upload,
   Volume2,
+  X,
   XCircle,
 } from 'lucide-react';
 import {ChangeEvent, useEffect, useRef, useState} from 'react';
 import {
+  BOLI_LANGUAGES,
   BoliLanguage,
-  buildQuizForTopic,
-  buildTeacherReply,
   EducationBoard,
   OfflineLessonRecord,
   QuizQuestion,
@@ -52,6 +55,33 @@ function SubScreenHeader({
   );
 }
 
+function InlineAlert({
+  message,
+  onDismiss,
+}: {
+  message: string;
+  onDismiss?: () => void;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-2 rounded-2xl border border-[#C62828]/30 bg-[#FFDAD6] px-3.5 py-2.5 text-xs font-bold text-[#8C1D18]">
+      <div className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>{message}</span>
+      </div>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss notice"
+          className="shrink-0 rounded-full p-0.5 hover:bg-black/10 cursor-pointer"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 /* ==================== 1. TALK LIVE WITH BOLI-GURU ==================== */
 interface ChatMessage {
   id: string;
@@ -64,10 +94,14 @@ export function LiveVoiceView({
   language,
   board,
   isSpeaking,
+  isLoadingSpeech,
   isListening,
+  isTranscribing,
   sttSupported,
   interimTranscript,
+  recognitionError,
   audioLevels,
+  onClearRecognitionError,
   onSpeak,
   onStartListening,
   onStopListening,
@@ -78,11 +112,15 @@ export function LiveVoiceView({
   language: BoliLanguage;
   board: EducationBoard;
   isSpeaking: boolean;
+  isLoadingSpeech: boolean;
   isListening: boolean;
+  isTranscribing: boolean;
   sttSupported: boolean;
   interimTranscript: string;
+  recognitionError: string | null;
   audioLevels: number[];
-  onSpeak: (text: string, bcp47?: string) => void;
+  onClearRecognitionError: () => void;
+  onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onStartListening: (onFinal: (spoken: string) => void) => void;
   onStopListening: () => void;
   onCompleteSession: (title: string, spokenText: string) => void;
@@ -96,30 +134,71 @@ export function LiveVoiceView({
     },
   ]);
   const [input, setInput] = useState('');
+  const [isThinking, setIsThinking] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync intro message if profile/language/board changed before conversation started
+  useEffect(() => {
+    setMessages((prev) => {
+      if (prev.length === 1 && prev[0].id === 'intro-1') {
+        return [
+          {
+            id: 'intro-1',
+            role: 'teacher',
+            text: language.liveIntro(profile.childName, profile.classLevel, board.shortName),
+          },
+        ];
+      }
+      return prev;
+    });
+  }, [board.shortName, language, profile.childName, profile.classLevel]);
 
   useEffect(() => {
     listRef.current?.scrollTo({top: listRef.current.scrollHeight, behavior: 'smooth'});
-  }, [messages]);
+  }, [messages, isThinking, interimTranscript]);
 
-  const sendMessage = (rawText: string) => {
+  const sendMessage = async (rawText: string) => {
     const clean = rawText.trim();
-    if (!clean) return;
-    const reply = buildTeacherReply({
-      message: clean,
-      childName: profile.childName,
-      classLevel: profile.classLevel,
-      boardShort: board.shortName,
-      languageCode: language.code,
-    });
-    setMessages((prev) => [
-      ...prev,
-      {id: `s-${Date.now()}`, role: 'student', text: clean},
-      {id: `t-${Date.now() + 1}`, role: 'teacher', text: reply},
-    ]);
+    if (!clean || isThinking) return;
+
+    setApiError(null);
+    onClearRecognitionError();
+    const studentMsg: ChatMessage = {id: `s-${Date.now()}`, role: 'student', text: clean};
+    const nextHistory = [...messages, studentMsg];
+    setMessages(nextHistory);
     setInput('');
-    onSpeak(reply, language.bcp47);
-    onCompleteSession(clean.slice(0, 42), reply);
+    setIsThinking(true);
+
+    try {
+      const resp = await fetch('/api/tutor', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          message: clean,
+          history: messages.slice(-6).map((m) => ({role: m.role, text: m.text})),
+          childName: profile.childName,
+          classLevel: profile.classLevel,
+          boardName: board.fullName,
+          languageName: language.englishName,
+          languageNative: language.nativeName,
+        }),
+      });
+
+      const data = (await resp.json()) as {reply?: string; error?: string};
+      if (!resp.ok || !data.reply) {
+        throw new Error(data.error || 'Could not reach Boli-Guru teacher. Please try again.');
+      }
+
+      const reply = data.reply.trim();
+      setMessages((prev) => [...prev, {id: `t-${Date.now()}`, role: 'teacher', text: reply}]);
+      onSpeak(reply, language.bcp47, language.englishName);
+      onCompleteSession(clean.slice(0, 42), reply);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to get teacher reply.');
+    } finally {
+      setIsThinking(false);
+    }
   };
 
   const lastTeacherMsg = [...messages].reverse().find((m) => m.role === 'teacher')?.text || '';
@@ -153,11 +232,15 @@ export function LiveVoiceView({
           </div>
           <button
             type="button"
-            onClick={() => onSpeak(lastTeacherMsg, language.bcp47)}
+            onClick={() => onSpeak(lastTeacherMsg, language.bcp47, language.englishName)}
             aria-label="Replay teacher voice"
             className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[#E65100] hover:bg-[#FFE5CC]/50 cursor-pointer"
           >
-            <Volume2 className="h-5 w-5" aria-hidden="true" />
+            {isLoadingSpeech ? (
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Volume2 className="h-5 w-5" aria-hidden="true" />
+            )}
           </button>
         </div>
 
@@ -183,7 +266,24 @@ export function LiveVoiceView({
               {interimTranscript}...
             </div>
           )}
+          {isTranscribing && (
+            <div className="inline-flex items-center gap-2 self-end rounded-[18px] bg-[#00796B] px-3.5 py-2 text-xs font-bold text-white">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>Understanding your voice...</span>
+            </div>
+          )}
+          {isThinking && (
+            <div className="inline-flex items-center gap-2 self-start rounded-[18px] border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-bold text-[#E65100]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>Boli-Guru is replying...</span>
+            </div>
+          )}
         </div>
+
+        {recognitionError && (
+          <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
+        )}
+        {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
 
         {/* Live Acoustic Waveform when listening */}
         {isListening && (
@@ -210,22 +310,23 @@ export function LiveVoiceView({
           <input
             type="text"
             value={input}
+            disabled={isThinking}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') sendMessage(input);
+              if (e.key === 'Enter') void sendMessage(input);
             }}
             placeholder={`Tell Boli-Guru what you learned today...`}
-            className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)] placeholder:text-[var(--bg-muted)]"
+            className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)] placeholder:text-[var(--bg-muted)] disabled:opacity-60"
           />
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={!sttSupported}
+              disabled={!sttSupported || isThinking || isTranscribing}
               onClick={() => {
                 if (isListening) {
                   onStopListening();
                 } else {
-                  onStartListening((spoken) => sendMessage(spoken));
+                  onStartListening((spoken) => void sendMessage(spoken));
                 }
               }}
               className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl px-4 text-sm font-extrabold text-white transition-colors disabled:opacity-50 cursor-pointer ${
@@ -237,17 +338,21 @@ export function LiveVoiceView({
               ) : (
                 <Mic className="h-4 w-4" aria-hidden="true" />
               )}
-              <span>{isListening ? 'Stop Mic' : 'Speak'}</span>
+              <span>{isListening ? 'Stop Mic' : isTranscribing ? 'Listening...' : 'Speak'}</span>
             </button>
 
             <button
               type="button"
-              disabled={!input.trim()}
-              onClick={() => sendMessage(input)}
+              disabled={!input.trim() || isThinking}
+              onClick={() => void sendMessage(input)}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <Send className="h-4 w-4" aria-hidden="true" />
-              <span>Send</span>
+              {isThinking ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>{isThinking ? 'Sending...' : 'Send'}</span>
             </button>
           </div>
         </div>
@@ -261,6 +366,7 @@ export function TextbookPhotoView({
   profile,
   language,
   board,
+  isLoadingSpeech,
   onSpeak,
   onSaveLesson,
   onBack,
@@ -268,38 +374,79 @@ export function TextbookPhotoView({
   profile: StudentProfile;
   language: BoliLanguage;
   board: EducationBoard;
-  onSpeak: (text: string, bcp47?: string) => void;
+  isLoadingSpeech: boolean;
+  onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onSaveLesson: (title: string, spokenText: string) => void;
   onBack: () => void;
 }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [imageBase64, setImageBase64] = useState<string | null>(null);
+  const [imageMimeType, setImageMimeType] = useState<string>('image/jpeg');
   const [topic, setTopic] = useState('');
   const [explanation, setExplanation] = useState('');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setApiError(null);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setPreviewUrl(reader.result);
+        const commaIdx = reader.result.indexOf(',');
+        const rawBase64 = commaIdx >= 0 ? reader.result.slice(commaIdx + 1) : '';
+        setImageBase64(rawBase64 || null);
+        setImageMimeType(file.type || 'image/jpeg');
       }
     };
     reader.readAsDataURL(file);
   };
 
-  const handleExplain = () => {
-    const label = topic.trim() || (language.code === 'mr' ? 'पुस्तकाचे पान' : 'Textbook Poem / Story');
-    const text =
-      language.code === 'mr'
-        ? `छान ${profile.childName}! तू इयत्ता ${profile.classLevel} (${board.shortName}) चा "${label}" अपलोड केलास. यात काय होतं ते सोप्या शब्दांत समजून घेऊया: प्रत्येक ओळ शांतपणे लयीत वाचली की कवितेचा किंवा गोष्टीचा अर्थ लगेच कळतो. आता सांग बरं, या पानावर तुला कोणती गोष्ट सर्वात जास्त आवडली?`
-        : language.code === 'hi'
-          ? `शाबाश ${profile.childName}! तुमने कक्षा ${profile.classLevel} (${board.shortName}) का "${label}" दिखाया है। इसे आसान शब्दों में समझते हैं: हर पंक्ति को धीरे-धीरे बोलकर पढ़ने से कहानी और कविता का अर्थ तुरंत समझ आ जाता है। अब बताओ, इसमें तुम्हें सबसे अच्छा क्या लगा?`
-          : `Great job, ${profile.childName}! Here is a Class ${profile.classLevel} (${board.shortName}) teacher voice-over for "${label}": read each short line slowly, picture the scene like a story, and tell Boli-Guru in your own words what happened first!`;
+  const handleExplain = async () => {
+    if (isAnalyzing) return;
+    const cleanTopic = topic.trim();
+    if (!imageBase64 && !cleanTopic) {
+      setApiError('Please choose a textbook photo or enter a poem/chapter name first.');
+      return;
+    }
 
-    setExplanation(text);
-    onSpeak(text, language.bcp47);
-    onSaveLesson(label, text);
+    setApiError(null);
+    setIsAnalyzing(true);
+    const label =
+      cleanTopic || (language.code === 'mr' ? 'पुस्तकाचे पान' : 'Textbook Page Lesson');
+
+    try {
+      const resp = await fetch('/api/textbook', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          topic: cleanTopic,
+          imageBase64,
+          mimeType: imageMimeType,
+          childName: profile.childName,
+          classLevel: profile.classLevel,
+          boardName: board.fullName,
+          languageName: language.englishName,
+          languageNative: language.nativeName,
+        }),
+      });
+
+      const data = (await resp.json()) as {explanation?: string; error?: string};
+      if (!resp.ok || !data.explanation) {
+        throw new Error(data.error || 'Could not analyze the textbook page.');
+      }
+
+      const text = data.explanation.trim();
+      setExplanation(text);
+      onSpeak(text, language.bcp47, language.englishName);
+      onSaveLesson(label, text);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to explain textbook page.');
+    } finally {
+      setIsAnalyzing(false);
+    }
   };
 
   return (
@@ -312,7 +459,7 @@ export function TextbookPhotoView({
             src={previewUrl || '/src/assets/images/story_banner.jpg'}
             alt="Textbook learning illustration"
             referrerPolicy="no-referrer"
-            className="h-36 w-full rounded-2xl border border-[var(--bg-border)] object-cover"
+            className="h-40 w-full rounded-2xl border border-[var(--bg-border)] object-cover"
           />
 
           <div>
@@ -320,7 +467,8 @@ export function TextbookPhotoView({
               Upload a Book Page or Poem
             </h3>
             <p className="text-xs text-[var(--bg-muted)]">
-              Voice-over synced to Class {profile.classLevel} • {board.shortName}
+              Voice-over synced to Class {profile.classLevel} • {board.shortName} •{' '}
+              {language.nativeName}
             </p>
           </div>
 
@@ -330,7 +478,6 @@ export function TextbookPhotoView({
             <input
               type="file"
               accept="image/*"
-              capture="environment"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -340,25 +487,36 @@ export function TextbookPhotoView({
             type="text"
             value={topic}
             onChange={(e) => setTopic(e.target.value)}
-            placeholder="Optional: Poem or Chapter name"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleExplain();
+            }}
+            placeholder="Poem or Chapter name (optional if photo uploaded)"
             className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
           />
+
+          {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
 
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={handleExplain}
-              className="min-h-[48px] rounded-2xl bg-[#E65100] px-3 text-xs font-extrabold text-white cursor-pointer"
+              disabled={isAnalyzing}
+              onClick={() => void handleExplain()}
+              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#E65100] px-3 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer"
             >
-              Explain &amp; Voice-Over
+              {isAnalyzing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              <span>{isAnalyzing ? 'Reading Page...' : 'Explain & Voice-Over'}</span>
             </button>
             <button
               type="button"
-              disabled={!explanation}
-              onClick={() => onSpeak(explanation, language.bcp47)}
+              disabled={!explanation || isAnalyzing}
+              onClick={() => onSpeak(explanation, language.bcp47, language.englishName)}
               className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#00796B] px-3 text-xs font-extrabold text-white disabled:opacity-45 cursor-pointer"
             >
-              <Volume2 className="h-4 w-4" aria-hidden="true" />
+              {isLoadingSpeech ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              )}
               <span>Read Aloud</span>
             </button>
           </div>
@@ -380,7 +538,10 @@ export function MyTextbooksView({
   board,
   chapters,
   isListening,
+  isTranscribing,
   sttSupported,
+  recognitionError,
+  onClearRecognitionError,
   onToggleDownload,
   onSpeakChapter,
   onQuizChapter,
@@ -392,7 +553,10 @@ export function MyTextbooksView({
   board: EducationBoard;
   chapters: TextbookChapter[];
   isListening: boolean;
+  isTranscribing: boolean;
   sttSupported: boolean;
+  recognitionError: string | null;
+  onClearRecognitionError: () => void;
   onToggleDownload: (id: string) => void;
   onSpeakChapter: (chapter: TextbookChapter) => void;
   onQuizChapter: (chapter: TextbookChapter) => void;
@@ -439,68 +603,96 @@ export function MyTextbooksView({
             {sttSupported && (
               <button
                 type="button"
+                disabled={isTranscribing}
                 onClick={() =>
                   isListening ? onStopVoiceSearch() : onStartVoiceSearch((q) => setQuery(q))
                 }
                 aria-label={isListening ? 'Stop voice search' : 'Search by voice'}
-                className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white cursor-pointer ${
+                className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white disabled:opacity-60 cursor-pointer ${
                   isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
                 }`}
               >
-                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                {isTranscribing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isListening ? (
+                  <MicOff className="h-4 w-4" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
               </button>
             )}
           </div>
         </div>
 
+        {recognitionError && (
+          <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
+        )}
+
         <div className="flex flex-col gap-3">
-          {filtered.map((ch) => (
-            <article
-              key={ch.id}
-              className="rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="text-[11px] font-bold text-[#00796B]">
-                    {ch.subject} • {ch.type}
-                  </span>
-                  <h3 className="mt-0.5 font-display text-base font-bold text-[var(--bg-ink)]">
-                    {ch.title}
-                  </h3>
+          {filtered.length === 0 ? (
+            <div className="flex flex-col items-center gap-2.5 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-6 text-center">
+              <p className="text-sm font-bold text-[var(--bg-ink)]">
+                No chapters matched &ldquo;{query}&rdquo;
+              </p>
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="rounded-xl bg-[#00796B] px-4 py-2 text-xs font-extrabold text-white cursor-pointer"
+              >
+                Show All Chapters
+              </button>
+            </div>
+          ) : (
+            filtered.map((ch) => (
+              <article
+                key={ch.id}
+                className="rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] font-bold text-[#00796B]">
+                      {ch.subject} • {ch.type}
+                    </span>
+                    <h3 className="mt-0.5 font-display text-base font-bold text-[var(--bg-ink)]">
+                      {ch.title}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onToggleDownload(ch.id)}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                      ch.downloaded
+                        ? 'bg-[var(--bg-banyan-container)] text-[var(--bg-on-banyan-container)]'
+                        : 'bg-[var(--bg-surface-variant)] text-[var(--bg-muted)]'
+                    }`}
+                  >
+                    <Download className="h-3 w-3" aria-hidden="true" />
+                    <span>{ch.downloaded ? 'Offline Ready' : 'Save Offline'}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onToggleDownload(ch.id)}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
-                    ch.downloaded
-                      ? 'bg-[var(--bg-banyan-container)] text-[var(--bg-on-banyan-container)]'
-                      : 'bg-[var(--bg-surface-variant)] text-[var(--bg-muted)]'
-                  }`}
-                >
-                  <Download className="h-3 w-3" aria-hidden="true" />
-                  <span>{ch.downloaded ? 'Offline Ready' : 'Save Offline'}</span>
-                </button>
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-muted)]">{ch.summary}</p>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSpeakChapter(ch)}
-                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#E65100] px-3 text-xs font-extrabold text-white cursor-pointer"
-                >
-                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Listen</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onQuizChapter(ch)}
-                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#8E24AA] px-3 text-xs font-extrabold text-white cursor-pointer"
-                >
-                  <span>Play Quiz</span>
-                </button>
-              </div>
-            </article>
-          ))}
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-muted)]">
+                  {ch.summary}
+                </p>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSpeakChapter(ch)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#E65100] px-3 text-xs font-extrabold text-white cursor-pointer"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Listen</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onQuizChapter(ch)}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#8E24AA] px-3 text-xs font-extrabold text-white cursor-pointer"
+                  >
+                    <span>Play Quiz</span>
+                  </button>
+                </div>
+              </article>
+            ))
+          )}
         </div>
       </div>
     </div>
@@ -514,8 +706,12 @@ export function VoiceQuizView({
   board,
   initialTopic,
   isSpeaking,
+  isLoadingSpeech,
   isListening,
+  isTranscribing,
   sttSupported,
+  recognitionError,
+  onClearRecognitionError,
   onSpeak,
   onStartListening,
   onStopListening,
@@ -527,9 +723,13 @@ export function VoiceQuizView({
   board: EducationBoard;
   initialTopic: string;
   isSpeaking: boolean;
+  isLoadingSpeech: boolean;
   isListening: boolean;
+  isTranscribing: boolean;
   sttSupported: boolean;
-  onSpeak: (text: string, bcp47?: string) => void;
+  recognitionError: string | null;
+  onClearRecognitionError: () => void;
+  onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onStartListening: (onFinal: (spoken: string) => void) => void;
   onStopListening: () => void;
   onAwardStars: (delta: number) => void;
@@ -539,22 +739,63 @@ export function VoiceQuizView({
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
   const [index, setIndex] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [score, setScore] = useState(0);
+  const [completed, setCompleted] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [heardAnswer, setHeardAnswer] = useState<string | null>(null);
 
-  const current = questions[index];
+  useEffect(() => {
+    if (initialTopic) {
+      setTopic(initialTopic);
+    }
+  }, [initialTopic]);
+
+  const current = !completed ? questions[index] : undefined;
 
   const speakQuestionAndOptions = (q: QuizQuestion) => {
     const letters = ['A', 'B', 'C', 'D'];
     const full = `${q.question}. ${q.options.map((opt, i) => `Option ${letters[i]}: ${opt}`).join('. ')}`;
-    onSpeak(full, language.bcp47);
+    onSpeak(full, language.bcp47, language.englishName);
   };
 
-  const handleStart = () => {
-    const built = buildQuizForTopic(topic, profile.classLevel, board.shortName, language.code);
-    setQuestions(built);
-    setIndex(0);
+  const handleStart = async () => {
+    if (isGenerating) return;
+    const cleanTopic = topic.trim() || 'Plants & Nature';
+    setApiError(null);
+    setHeardAnswer(null);
+    onClearRecognitionError();
+    setIsGenerating(true);
+    setCompleted(false);
+    setScore(0);
     setSelectedIdx(null);
-    if (built[0]) {
-      speakQuestionAndOptions(built[0]);
+
+    try {
+      const resp = await fetch('/api/quiz', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          topic: cleanTopic,
+          classLevel: profile.classLevel,
+          boardName: board.fullName,
+          languageName: language.englishName,
+          languageNative: language.nativeName,
+        }),
+      });
+
+      const data = (await resp.json()) as {questions?: QuizQuestion[]; error?: string};
+      if (!resp.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
+        throw new Error(data.error || 'Unable to generate quiz questions right now.');
+      }
+
+      setQuestions(data.questions);
+      setIndex(0);
+      setSelectedIdx(null);
+      speakQuestionAndOptions(data.questions[0]);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to start quiz.');
+    } finally {
+      setIsGenerating(false);
     }
   };
 
@@ -563,51 +804,74 @@ export function VoiceQuizView({
     setSelectedIdx(optIdx);
     const isCorrect = optIdx === current.correctIndex;
     if (isCorrect) {
+      setScore((prev) => prev + 1);
       onAwardStars(2);
-      onSpeak(`${language.praise} ${current.explanation}`, language.bcp47);
+      onSpeak(`${language.praise} ${current.explanation}`, language.bcp47, language.englishName);
     } else {
-      onSpeak(`${language.encouragement} ${current.explanation}`, language.bcp47);
+      onSpeak(
+        `${language.encouragement} ${current.explanation}`,
+        language.bcp47,
+        language.englishName,
+      );
     }
   };
 
   const handleVoiceAnswer = (spoken: string) => {
     if (!current || selectedIdx !== null) return;
-    const lower = spoken.toLowerCase();
-    if (lower.includes('option a') || lower === 'a' || lower.includes('पहिला') || lower.includes('1')) {
-      handleSelectOption(0);
-      return;
+    const trimmed = spoken.trim();
+    setHeardAnswer(trimmed);
+    const lower = trimmed.toLowerCase();
+
+    const optMatchers: Array<string[]> = [
+      ['option a', 'a', 'first', '1', 'one', 'अ', 'ए', 'पहिला', 'पहला', 'एक', '१'],
+      ['option b', 'b', 'second', '2', 'two', 'ब', 'बी', 'दुसरा', 'दूसरा', 'दोन', 'दो', '२'],
+      ['option c', 'c', 'third', '3', 'three', 'क', 'सी', 'तिसरा', 'तीसरा', 'तीन', '३'],
+      ['option d', 'd', 'fourth', '4', 'four', 'ड', 'डी', 'चौथा', 'चार', '४'],
+    ];
+
+    for (let i = 0; i < optMatchers.length; i++) {
+      const tokens = optMatchers[i];
+      if (
+        tokens.some(
+          (tok) =>
+            lower === tok ||
+            lower.includes(`option ${tok}`) ||
+            (tok.length > 1 && lower.includes(tok)),
+        )
+      ) {
+        handleSelectOption(i);
+        return;
+      }
     }
-    if (lower.includes('option b') || lower === 'b' || lower.includes('दुसरा') || lower.includes('2')) {
-      handleSelectOption(1);
-      return;
-    }
-    if (lower.includes('option c') || lower === 'c' || lower.includes('तिसरा') || lower.includes('3')) {
-      handleSelectOption(2);
-      return;
-    }
-    if (lower.includes('option d') || lower === 'd' || lower.includes('चौथा') || lower.includes('4')) {
-      handleSelectOption(3);
-      return;
-    }
-    const matchedIdx = current.options.findIndex((opt) =>
-      lower.includes(opt.toLowerCase().slice(0, 6)),
-    );
+
+    const matchedIdx = current.options.findIndex((opt) => {
+      const optClean = opt.trim().toLowerCase();
+      if (!optClean) return false;
+      return (
+        lower.includes(optClean) ||
+        optClean.includes(lower) ||
+        (optClean.length >= 4 && lower.includes(optClean.slice(0, 5)))
+      );
+    });
     if (matchedIdx !== -1) {
       handleSelectOption(matchedIdx);
     }
   };
 
   const handleNext = () => {
+    setHeardAnswer(null);
     if (index + 1 < questions.length) {
       const next = index + 1;
       setIndex(next);
       setSelectedIdx(null);
       speakQuestionAndOptions(questions[next]);
     } else {
-      setQuestions([]);
-      setIndex(0);
-      setSelectedIdx(null);
-      onSpeak(`${language.praise}`, language.bcp47);
+      setCompleted(true);
+      onSpeak(
+        `${language.praise} ${profile.childName}! You got ${score} out of ${questions.length} right!`,
+        language.bcp47,
+        language.englishName,
+      );
     }
   };
 
@@ -644,7 +908,7 @@ export function VoiceQuizView({
                 Audio-Visual Quiz
               </h3>
               <p className="text-xs text-[var(--bg-muted)]">
-                1 Question + 4 Options read aloud for Classes 1–5
+                Class {profile.classLevel} • {board.shortName} • {language.nativeName}
               </p>
             </div>
           </div>
@@ -652,18 +916,32 @@ export function VoiceQuizView({
           <input
             type="text"
             value={topic}
+            disabled={isGenerating}
             onChange={(e) => setTopic(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleStart();
+            }}
             placeholder="Book story or poem topic"
             className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
           />
 
+          {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
+
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={handleStart}
-              className="min-h-[48px] rounded-2xl bg-[#8E24AA] px-3 text-sm font-extrabold text-white cursor-pointer"
+              disabled={isGenerating}
+              onClick={() => void handleStart()}
+              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#8E24AA] px-3 text-sm font-extrabold text-white disabled:opacity-60 cursor-pointer"
             >
-              {questions.length > 0 ? 'Restart Quiz' : 'Start Quiz'}
+              {isGenerating && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              <span>
+                {isGenerating
+                  ? 'Creating Quiz...'
+                  : questions.length > 0
+                    ? 'New Quiz'
+                    : 'Start Quiz'}
+              </span>
             </button>
             <button
               type="button"
@@ -671,11 +949,40 @@ export function VoiceQuizView({
               onClick={() => current && speakQuestionAndOptions(current)}
               className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-sm font-extrabold text-[var(--bg-ink)] disabled:opacity-45 cursor-pointer"
             >
-              <Volume2 className="h-4 w-4 text-[#8E24AA]" aria-hidden="true" />
+              {isLoadingSpeech ? (
+                <Loader2 className="h-4 w-4 animate-spin text-[#8E24AA]" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4 text-[#8E24AA]" aria-hidden="true" />
+              )}
               <span>Read Aloud</span>
             </button>
           </div>
         </div>
+
+        {recognitionError && (
+          <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
+        )}
+
+        {completed && questions.length > 0 && (
+          <div className="flex flex-col items-center gap-3 rounded-[24px] border border-amber-500/35 bg-[var(--bg-turmeric-container)] p-5 text-center">
+            <div className="grid h-14 w-14 place-items-center rounded-full bg-amber-500 text-white shadow-sm">
+              <Trophy className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <h3 className="font-display text-xl font-bold text-[var(--bg-on-turmeric-container)]">
+              {language.praise}
+            </h3>
+            <p className="text-sm font-bold text-[var(--bg-on-turmeric-container)] tabular-nums">
+              Score: {score} / {questions.length} Correct • +{score * 2} Stars Earned
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleStart()}
+              className="mt-1 min-h-[46px] rounded-2xl bg-[#8E24AA] px-6 text-sm font-extrabold text-white cursor-pointer"
+            >
+              Play Again
+            </button>
+          </div>
+        )}
 
         {current && (
           <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
@@ -686,18 +993,35 @@ export function VoiceQuizView({
               {sttSupported && selectedIdx === null && (
                 <button
                   type="button"
+                  disabled={isTranscribing}
                   onClick={() =>
                     isListening ? onStopListening() : onStartListening(handleVoiceAnswer)
                   }
-                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold text-white cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer ${
                     isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
                   }`}
                 >
-                  <Mic className="h-3 w-3" aria-hidden="true" />
-                  <span>{isListening ? 'Listening...' : 'Speak Answer'}</span>
+                  {isTranscribing ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isTranscribing
+                      ? 'Checking...'
+                      : isListening
+                        ? 'Listening...'
+                        : 'Speak Answer'}
+                  </span>
                 </button>
               )}
             </div>
+
+            {heardAnswer && selectedIdx === null && (
+              <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
+                Heard: &ldquo;{heardAnswer}&rdquo; — say A, B, C, or D (अ/ब/क/ड) or tap an option.
+              </p>
+            )}
 
             <h3 className="font-display text-lg font-bold leading-snug text-[var(--bg-ink)]">
               {current.question}
@@ -720,7 +1044,7 @@ export function VoiceQuizView({
                 }
                 return (
                   <button
-                    key={opt}
+                    key={`${current.id}-${idx}`}
                     type="button"
                     onClick={() => handleSelectOption(idx)}
                     className={`flex min-h-[50px] w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left text-sm font-bold transition-colors cursor-pointer ${stateClass}`}
@@ -772,7 +1096,7 @@ export function LearningProgressView({
   profile: StudentProfile;
   board: EducationBoard;
   lessons: OfflineLessonRecord[];
-  onSpeak: (text: string, bcp47?: string) => void;
+  onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onBack: () => void;
 }) {
   return (
@@ -800,29 +1124,35 @@ export function LearningProgressView({
             </p>
           ) : (
             <div className="mt-3 flex flex-col gap-2.5">
-              {lessons.map((lesson) => (
-                <div
-                  key={lesson.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] p-3"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-bold text-[var(--bg-ink)]">
-                      {lesson.title}
-                    </div>
-                    <div className="text-[11px] text-[var(--bg-muted)]">
-                      Class {lesson.classLevel} • {lesson.boardShort}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSpeak(lesson.spokenText)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#E65100] px-3 py-2 text-xs font-extrabold text-white cursor-pointer"
+              {lessons.map((lesson) => {
+                const lessonLang = BOLI_LANGUAGES.find((l) => l.code === lesson.languageCode);
+                return (
+                  <div
+                    key={lesson.id}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] p-3"
                   >
-                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Listen</span>
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-[var(--bg-ink)]">
+                        {lesson.title}
+                      </div>
+                      <div className="text-[11px] text-[var(--bg-muted)]">
+                        Class {lesson.classLevel} • {lesson.boardShort}
+                        {lessonLang ? ` • ${lessonLang.nativeName}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSpeak(lesson.spokenText, lessonLang?.bcp47, lessonLang?.englishName)
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#E65100] px-3 py-2 text-xs font-extrabold text-white cursor-pointer"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Listen</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -836,6 +1166,8 @@ export function ParentModeView({
   profile,
   language,
   board,
+  toastMessage,
+  isLoadingSpeech,
   onSpeak,
   onOpenEditDialog,
   onResetAllData,
@@ -844,7 +1176,9 @@ export function ParentModeView({
   profile: StudentProfile;
   language: BoliLanguage;
   board: EducationBoard;
-  onSpeak: (text: string, bcp47?: string) => void;
+  toastMessage?: string;
+  isLoadingSpeech: boolean;
+  onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onOpenEditDialog: () => void;
   onResetAllData: () => void;
   onBack: () => void;
@@ -852,6 +1186,7 @@ export function ParentModeView({
   const [unlocked, setUnlocked] = useState(false);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const summary = `${profile.childName} is studying in Class ${profile.classLevel} (${board.fullName}) with ${profile.sessionsCompleted} completed lessons and ${profile.stars} stars earned. Voice explanations, textbook analysis, and quizzes are synced to Class ${profile.classLevel} and ${board.shortName}.`;
 
@@ -874,7 +1209,10 @@ export function ParentModeView({
           unlocked ? (
             <button
               type="button"
-              onClick={() => setUnlocked(false)}
+              onClick={() => {
+                setUnlocked(false);
+                setConfirmReset(false);
+              }}
               className="rounded-full border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold text-[var(--bg-ink)] cursor-pointer"
             >
               Lock
@@ -916,15 +1254,26 @@ export function ParentModeView({
           </div>
         ) : (
           <>
+            {toastMessage && (
+              <div className="flex items-center gap-2 rounded-2xl border border-[#2E7D32]/30 bg-[var(--bg-banyan-container)] px-3.5 py-2.5 text-xs font-bold text-[var(--bg-on-banyan-container)]">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32]" aria-hidden="true" />
+                <span>{toastMessage}</span>
+              </div>
+            )}
+
             <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
               <h3 className="font-display text-lg font-bold text-[#00796B]">Weekly Report</h3>
               <p className="text-sm leading-relaxed text-[var(--bg-ink)]">{summary}</p>
               <button
                 type="button"
-                onClick={() => onSpeak(summary, 'en-IN')}
+                onClick={() => onSpeak(summary, 'en-IN', 'English')}
                 className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white cursor-pointer"
               >
-                <Volume2 className="h-4 w-4" aria-hidden="true" />
+                {isLoadingSpeech ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="h-4 w-4" aria-hidden="true" />
+                )}
                 <span>Listen to Audio Summary</span>
               </button>
               <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3 text-xs leading-relaxed text-[var(--bg-on-banyan-container)]">
@@ -956,22 +1305,53 @@ export function ParentModeView({
                 <Pencil className="h-4 w-4" aria-hidden="true" />
                 <span>Edit Data (Class, Board &amp; Name)</span>
               </button>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={onResetAllData}
-                  className="min-h-[46px] rounded-2xl border border-[#C62828] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[#C62828] cursor-pointer"
-                >
-                  Delete Data
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUnlocked(false)}
-                  className="min-h-[46px] rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
-                >
-                  Sign Out
-                </button>
-              </div>
+
+              {confirmReset ? (
+                <div className="flex flex-col gap-2 rounded-2xl border border-[#C62828]/35 bg-[#FFDAD6]/60 p-3">
+                  <p className="text-xs font-bold text-[#8C1D18]">
+                    Reset student profile, stars, and saved offline lessons?
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      className="min-h-[40px] rounded-xl border border-[var(--bg-border)] bg-[var(--bg-surface)] text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetAllData();
+                        setConfirmReset(false);
+                      }}
+                      className="min-h-[40px] rounded-xl bg-[#C62828] text-xs font-extrabold text-white cursor-pointer"
+                    >
+                      Confirm Reset
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="min-h-[46px] rounded-2xl border border-[#C62828] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[#C62828] cursor-pointer"
+                  >
+                    Delete Data
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnlocked(false);
+                      onBack();
+                    }}
+                    className="min-h-[46px] rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              )}
             </div>
           </>
         )}
