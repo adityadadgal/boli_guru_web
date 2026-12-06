@@ -25,10 +25,16 @@ import {
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {
   ALL_INDIAN_BOARDS,
+  buildCurriculumFilterKey,
+  clearOfflineBookPacks,
   findLanguageByCode,
   getStarterChaptersForFilter,
+  loadOfflineBookPacks,
+  type OfflineBookPack,
   OfflineLessonRecord,
   QuizAttemptRecord,
+  saveOfflineBookPacks,
+  type StudySourceLink,
   TextbookChapter,
 } from './data/boliGuruData';
 import {
@@ -56,8 +62,11 @@ function BoliGuruShell() {
 
   const [screen, setScreen] = useState<BoliScreen>('home');
   const [profile, setProfile] = useState<PersistedStudentProfile | null>(null);
-  // Store discovered/downloaded chapters keyed by "boardCode::classLevel" so each Class & Board has isolated resources
-  const [chaptersByFilter, setChaptersByFilter] = useState<Record<string, TextbookChapter[]>>({});
+  // Offline book packs keyed strictly by "boardCode::classLevel::languageCode" and persisted to localStorage
+  const [bookPacksByFilter, setBookPacksByFilter] = useState<Record<string, OfflineBookPack>>({});
+  const [isSyncingBooks, setIsSyncingBooks] = useState(false);
+  const [bookSyncError, setBookSyncError] = useState<string | null>(null);
+  const syncingKeysRef = useRef<Set<string>>(new Set());
   const [offlineLessons, setOfflineLessons] = useState<OfflineLessonRecord[]>([]);
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
 
@@ -92,16 +101,33 @@ function BoliGuruShell() {
   );
 
   const activeClassLevel = profile?.classLevel || 3;
-  const activeFilterKey = `${activeBoard.code}::${activeClassLevel}`;
+  const activeFilterKey = buildCurriculumFilterKey(
+    activeBoard.code,
+    activeClassLevel,
+    activeLanguage.code,
+  );
 
-  // Chapters strictly scoped to the active Class + Education Board filter
+  const activeBookPack = bookPacksByFilter[activeFilterKey];
+
+  // Chapters strictly scoped to the active Board + Class + Language filter
   const activeChapters = useMemo(() => {
-    const custom = chaptersByFilter[activeFilterKey];
-    if (custom && custom.length > 0) {
-      return custom;
+    const saved = activeBookPack?.chapters;
+    if (saved && saved.length > 0) {
+      return saved.filter(
+        (ch) =>
+          ch.classLevel === activeClassLevel &&
+          ch.boardCode === activeBoard.code &&
+          ch.languageCode === activeLanguage.code,
+      );
     }
     return getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
-  }, [activeBoard, activeClassLevel, activeFilterKey, activeLanguage, chaptersByFilter]);
+  }, [activeBoard, activeBookPack?.chapters, activeClassLevel, activeLanguage]);
+
+  const activeBookSources: StudySourceLink[] = useMemo(
+    () => activeBookPack?.sources || [],
+    [activeBookPack?.sources],
+  );
+  const isActivePackSyncedFromGoogle = Boolean(activeBookPack?.syncedFromGoogle);
 
   const speechSettings = useMemo(
     () => ({
@@ -125,7 +151,8 @@ function BoliGuruShell() {
         setProfile(null);
         setOfflineLessons([]);
         setQuizAttempts([]);
-        setChaptersByFilter({});
+        setBookPacksByFilter({});
+        setBookSyncError(null);
         setScreen('home');
         setProfileLoadError(null);
         lastAutoWelcomedKeyRef.current = '';
@@ -145,6 +172,8 @@ function BoliGuruShell() {
         const board =
           ALL_INDIAN_BOARDS.find((b) => b.code === loadedProfile.boardCode) ||
           ALL_INDIAN_BOARDS[0];
+        // Hydrate permanently saved offline textbook packs for this student
+        setBookPacksByFilter(loadOfflineBookPacks(uid));
         const [lessons, quizzes] = await Promise.all([
           loadSavedLessons(uid, board.shortName, loadedProfile.classLevel),
           loadQuizAttempts(uid),
@@ -152,6 +181,7 @@ function BoliGuruShell() {
         setOfflineLessons(lessons);
         setQuizAttempts(quizzes);
       } else {
+        setBookPacksByFilter({});
         setOfflineLessons([]);
         setQuizAttempts([]);
       }
@@ -268,7 +298,8 @@ function BoliGuruShell() {
     setProfile(null);
     setOfflineLessons([]);
     setQuizAttempts([]);
-    setChaptersByFilter({});
+    setBookPacksByFilter({});
+    setBookSyncError(null);
     setScreen('home');
   }, [engine]);
 
@@ -287,7 +318,7 @@ function BoliGuruShell() {
       setProfile(created);
       setOfflineLessons([]);
       setQuizAttempts([]);
-      setChaptersByFilter({});
+      setBookPacksByFilter(loadOfflineBookPacks(user.uid));
       setScreen('home');
     },
     [user?.uid],
@@ -379,85 +410,189 @@ function BoliGuruShell() {
     engine.stopSpeaking();
     engine.stopListening();
     await deleteAllUserData(user.uid);
+    clearOfflineBookPacks(user.uid);
     setProfile(null);
     setOfflineLessons([]);
     setQuizAttempts([]);
-    setChaptersByFilter({});
+    setBookPacksByFilter({});
     setScreen('home');
   }, [engine, user?.uid]);
 
-  const handleDiscoverChapters = useCallback(async () => {
-    if (!profile) return;
-    const filterKey = `${activeBoard.code}::${profile.classLevel}`;
-    const resp = await fetch('/api/textbook/discover', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        classLevel: profile.classLevel,
-        boardCode: activeBoard.code,
-        boardShort: activeBoard.shortName,
-        boardName: activeBoard.fullName,
-        boardAuthority: activeBoard.authority,
-        boardState: activeBoard.state,
-        languageCode: activeLanguage.code,
-        languageName: activeLanguage.englishName,
-        languageNative: activeLanguage.nativeName,
-      }),
-    });
-    const data = (await resp.json()) as {chapters?: TextbookChapter[]; error?: string};
-    if (!resp.ok || !Array.isArray(data.chapters) || data.chapters.length === 0) {
-      throw new Error(data.error || 'Could not load board textbooks.');
-    }
-    setChaptersByFilter((prev) => {
-      const currentList =
-        prev[filterKey] || getStarterChaptersForFilter(profile.classLevel, activeBoard, activeLanguage);
-      const downloadedPrev = currentList.filter(
-        (c) => c.downloaded && c.classLevel === profile.classLevel && c.boardCode === activeBoard.code,
+  const persistBookPacks = useCallback(
+    (updater: (prev: Record<string, OfflineBookPack>) => Record<string, OfflineBookPack>) => {
+      setBookPacksByFilter((prev) => {
+        const next = updater(prev);
+        if (user?.uid) {
+          saveOfflineBookPacks(user.uid, next);
+        }
+        return next;
+      });
+    },
+    [user?.uid],
+  );
+
+  // Discover real textbooks/chapters from Google for the exact active Board + Class + Language
+  // and automatically download & save ALL of them to offline storage in My Textbooks.
+  const handleDiscoverChapters = useCallback(
+    async (options?: {silent?: boolean}) => {
+      if (!profile || !user?.uid) return;
+      const filterKey = buildCurriculumFilterKey(
+        activeBoard.code,
+        profile.classLevel,
+        activeLanguage.code,
       );
-      const existingTitles = new Set(downloadedPrev.map((c) => c.title.toLowerCase()));
-      const fresh = data.chapters!
-        .map((c) => ({
+      if (syncingKeysRef.current.has(filterKey)) return;
+
+      syncingKeysRef.current.add(filterKey);
+      setIsSyncingBooks(true);
+      setBookSyncError(null);
+
+      try {
+        const resp = await fetch('/api/textbook/discover', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            classLevel: profile.classLevel,
+            boardCode: activeBoard.code,
+            boardShort: activeBoard.shortName,
+            boardName: activeBoard.fullName,
+            boardAuthority: activeBoard.authority,
+            boardState: activeBoard.state,
+            languageCode: activeLanguage.code,
+            languageName: activeLanguage.englishName,
+            languageNative: activeLanguage.nativeName,
+          }),
+        });
+        const data = (await resp.json()) as {
+          chapters?: TextbookChapter[];
+          sources?: StudySourceLink[];
+          syncedFromGoogle?: boolean;
+          error?: string;
+        };
+        if (!resp.ok || !Array.isArray(data.chapters) || data.chapters.length === 0) {
+          throw new Error(data.error || 'Could not download board textbooks from Google.');
+        }
+
+        const now = Date.now();
+        const freshGoogleChapters: TextbookChapter[] = data.chapters.map((c, idx) => ({
           ...c,
+          id: c.id || `google-${activeBoard.code}-${profile.classLevel}-${activeLanguage.code}-${idx + 1}`,
           classLevel: profile.classLevel,
           boardCode: activeBoard.code,
           boardShort: activeBoard.shortName,
-        }))
-        .filter((c) => !existingTitles.has(c.title.toLowerCase()));
-      return {
-        ...prev,
-        [filterKey]: [...fresh, ...downloadedPrev],
-      };
-    });
-  }, [activeBoard, activeLanguage, profile]);
+          languageCode: activeLanguage.code,
+          downloaded: true, // Automatically saved to My Textbooks offline pack
+          syncedFromGoogle: data.syncedFromGoogle !== false,
+          savedAt: c.savedAt || now,
+        }));
+
+        persistBookPacks((prev) => {
+          const existing = prev[filterKey]?.chapters || [];
+          const freshTitles = new Set(freshGoogleChapters.map((c) => c.title.toLowerCase()));
+          const preservedOffline = existing.filter(
+            (c) =>
+              c.downloaded &&
+              c.syncedFromGoogle &&
+              c.classLevel === profile.classLevel &&
+              c.boardCode === activeBoard.code &&
+              c.languageCode === activeLanguage.code &&
+              !freshTitles.has(c.title.toLowerCase()),
+          );
+          return {
+            ...prev,
+            [filterKey]: {
+              chapters: [...freshGoogleChapters, ...preservedOffline],
+              sources: Array.isArray(data.sources) ? data.sources : prev[filterKey]?.sources || [],
+              syncedFromGoogle: true,
+              lastSyncedAt: now,
+            },
+          };
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to sync textbooks from Google right now.';
+        setBookSyncError(msg);
+        if (!options?.silent) {
+          throw err;
+        }
+      } finally {
+        syncingKeysRef.current.delete(filterKey);
+        if (syncingKeysRef.current.size === 0) {
+          setIsSyncingBooks(false);
+        }
+      }
+    },
+    [activeBoard, activeLanguage, persistBookPacks, profile, user?.uid],
+  );
+
+  // Automatic background check: whenever student clicks My Textbooks or Take a Textbook Photo
+  // (or changes Class / Board / Language while inside them), automatically verify & download
+  // required Google textbooks for that exact Board + Language + Class into My Textbooks Offline.
+  useEffect(() => {
+    if (!isSignedInWithProfile || !profile || !user?.uid) return;
+    if (screen !== 'textbooks' && screen !== 'textbook') return;
+    const existingPack = bookPacksByFilter[activeFilterKey];
+    if (existingPack?.syncedFromGoogle && existingPack.chapters.length > 0) return;
+    if (syncingKeysRef.current.has(activeFilterKey)) return;
+
+    const timer = window.setTimeout(() => {
+      void handleDiscoverChapters({silent: true});
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeFilterKey,
+    bookPacksByFilter,
+    handleDiscoverChapters,
+    isSignedInWithProfile,
+    profile,
+    screen,
+    user?.uid,
+  ]);
 
   const handleToggleChapterDownload = useCallback(
     (id: string) => {
-      setChaptersByFilter((prev) => {
+      persistBookPacks((prev) => {
+        const existingPack = prev[activeFilterKey];
         const list =
-          prev[activeFilterKey] ||
-          getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
+          existingPack?.chapters && existingPack.chapters.length > 0
+            ? existingPack.chapters
+            : getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
         return {
           ...prev,
-          [activeFilterKey]: list.map((c) =>
-            c.id === id ? {...c, downloaded: !c.downloaded} : c,
-          ),
+          [activeFilterKey]: {
+            chapters: list.map((c) => (c.id === id ? {...c, downloaded: !c.downloaded} : c)),
+            sources: existingPack?.sources || [],
+            syncedFromGoogle: Boolean(existingPack?.syncedFromGoogle),
+            lastSyncedAt: existingPack?.lastSyncedAt || Date.now(),
+          },
         };
       });
     },
-    [activeBoard, activeClassLevel, activeFilterKey, activeLanguage],
+    [activeBoard, activeClassLevel, activeFilterKey, activeLanguage, persistBookPacks],
   );
 
   const handleDownloadAllChapters = useCallback(() => {
-    setChaptersByFilter((prev) => {
+    persistBookPacks((prev) => {
+      const existingPack = prev[activeFilterKey];
       const list =
-        prev[activeFilterKey] ||
-        getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
+        existingPack?.chapters && existingPack.chapters.length > 0
+          ? existingPack.chapters
+          : getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
       return {
         ...prev,
-        [activeFilterKey]: list.map((c) => ({...c, downloaded: true})),
+        [activeFilterKey]: {
+          chapters: list.map((c) => ({...c, downloaded: true, savedAt: c.savedAt || Date.now()})),
+          sources: existingPack?.sources || [],
+          syncedFromGoogle: Boolean(existingPack?.syncedFromGoogle),
+          lastSyncedAt: existingPack?.lastSyncedAt || Date.now(),
+        },
       };
     });
-  }, [activeBoard, activeClassLevel, activeFilterKey, activeLanguage]);
+  }, [activeBoard, activeClassLevel, activeFilterKey, activeLanguage, persistBookPacks]);
 
   const downloadedCount = useMemo(
     () => activeChapters.filter((c) => c.downloaded).length,
@@ -727,6 +862,8 @@ function BoliGuruShell() {
                 profile={profile}
                 language={activeLanguage}
                 board={activeBoard}
+                syncedChapters={activeChapters}
+                isSyncingBooks={isSyncingBooks}
                 isLoadingSpeech={engine.isLoadingSpeech}
                 isListening={engine.isListening}
                 isTranscribing={engine.isTranscribing}
@@ -754,6 +891,11 @@ function BoliGuruShell() {
                 language={activeLanguage}
                 board={activeBoard}
                 chapters={activeChapters}
+                googleSources={activeBookSources}
+                syncedFromGoogle={isActivePackSyncedFromGoogle}
+                isSyncingBooks={isSyncingBooks}
+                syncError={bookSyncError}
+                onClearSyncError={() => setBookSyncError(null)}
                 isListening={engine.isListening}
                 isTranscribing={engine.isTranscribing}
                 sttSupported={engine.sttSupported}
@@ -761,7 +903,7 @@ function BoliGuruShell() {
                 onClearRecognitionError={engine.clearRecognitionError}
                 onToggleDownload={handleToggleChapterDownload}
                 onDownloadAll={handleDownloadAllChapters}
-                onDiscoverChapters={handleDiscoverChapters}
+                onDiscoverChapters={() => handleDiscoverChapters({silent: false})}
                 onSpeakChapter={(ch) => {
                   const langObj = findLanguageByCode(ch.languageCode);
                   speakBoliGuru(ch.recitationText, langObj.bcp47, langObj.englishName);

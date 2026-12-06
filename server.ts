@@ -58,6 +58,54 @@ function getTtsClient(): GoogleGenAI {
   return cachedTtsClient.client;
 }
 
+interface CanonicalBoardMeta {
+  code: string;
+  shortName: string;
+  fullName: string;
+  state: string;
+  authority: string;
+  portalHint: string;
+}
+
+const CANONICAL_INDIAN_BOARDS: Record<string, CanonicalBoardMeta> = {
+  CBSE: {code: 'CBSE', shortName: 'CBSE', fullName: 'Central Board of Secondary Education (CBSE)', state: 'National (All India)', authority: 'NCERT', portalHint: 'ncert.nic.in / epathshala.nic.in / diksha.gov.in'},
+  CISCE: {code: 'CISCE', shortName: 'ICSE / CISCE', fullName: 'Council for the Indian School Certificate Examinations (ICSE)', state: 'National (All India)', authority: 'CISCE Primary Curriculum', portalHint: 'cisce.org'},
+  NIOS: {code: 'NIOS', shortName: 'NIOS', fullName: 'National Institute of Open Schooling (NIOS / OBE)', state: 'National (All India)', authority: 'NIOS Open Basic Education', portalHint: 'nios.ac.in'},
+  IB: {code: 'IB', shortName: 'IB (PYP)', fullName: 'International Baccalaureate Primary Years Programme (IB PYP)', state: 'International (India)', authority: 'IB PYP', portalHint: 'ibo.org'},
+  CAMBRIDGE: {code: 'CAMBRIDGE', shortName: 'Cambridge Primary', fullName: 'Cambridge Assessment International Education (IGCSE / Primary)', state: 'International (India)', authority: 'Cambridge Primary', portalHint: 'cambridgeinternational.org'},
+  MSBSHSE: {code: 'MSBSHSE', shortName: 'Maharashtra State Board', fullName: 'Maharashtra State Board (MSBSHSE / Balbharati)', state: 'Maharashtra', authority: 'Balbharati / SCERT Maharashtra', portalHint: 'ebalbharati.in / cart.ebalbharati.in / diksha.gov.in'},
+  BSEAP: {code: 'BSEAP', shortName: 'Andhra Pradesh Board', fullName: 'Andhra Pradesh State Board (BSEAP / SCERT AP)', state: 'Andhra Pradesh', authority: 'SCERT Andhra Pradesh', portalHint: 'scert.ap.gov.in / cse.ap.gov.in'},
+  ARUNACHAL_SCERT: {code: 'ARUNACHAL_SCERT', shortName: 'Arunachal Pradesh Board', fullName: 'Directorate of School Education / SCERT Arunachal Pradesh', state: 'Arunachal Pradesh', authority: 'SCERT Arunachal Pradesh / NCERT', portalHint: 'ncert.nic.in / scertarunachal.org'},
+  SEBA: {code: 'SEBA', shortName: 'Assam State Board (SEBA)', fullName: 'Board of Secondary Education, Assam (SEBA / SCERT Assam)', state: 'Assam', authority: 'SCERT Assam', portalHint: 'scert.assam.gov.in / diksha.gov.in'},
+  BSEB: {code: 'BSEB', shortName: 'Bihar Board (BSEB)', fullName: 'Bihar School Examination Board (BSEB / BSTBPC)', state: 'Bihar', authority: 'SCERT Bihar / BSTBPC', portalHint: 'bstbpc.gov.in / scert.bihar.gov.in'},
+  CGBSE: {code: 'CGBSE', shortName: 'Chhattisgarh Board (CGBSE)', fullName: 'Chhattisgarh Board of Secondary Education (CGBSE)', state: 'Chhattisgarh', authority: 'SCERT Chhattisgarh', portalHint: 'scert.cg.gov.in / tbc.cg.nic.in'},
+  DBSE: {code: 'DBSE', shortName: 'Delhi Board (DBSE)', fullName: 'Delhi Board of School Education (DBSE)', state: 'Delhi (NCT)', authority: 'SCERT Delhi / NCERT', portalHint: 'scert.delhi.gov.in / ncert.nic.in'},
+  GBSHSE: {code: 'GBSHSE', shortName: 'Goa Board (GBSHSE)', fullName: 'Goa Board of Secondary and Higher Secondary Education', state: 'Goa', authority: 'SCERT Goa', portalHint: 'scert.goa.gov.in'},
+  GSEB: {code: 'GSEB', shortName: 'Gujarat Board (GSEB)', fullName: 'Gujarat Secondary and Higher Secondary Education Board (GSEB / GCERT)', state: 'Gujarat', authority: 'GCERT Gujarat', portalHint: 'gseb.org / gcert.gujarat.gov.in / gsstb.gujarat.gov.in'},
+  HBSE: {code: 'HBSE', shortName: 'Haryana Board (HBSE)', fullName: 'Board of School Education Haryana (HBSE / BSEH)', state: 'Haryana', authority: 'SCERT Haryana', portalHint: 'scertharyana.gov.in / bseh.org.in'},
+  HPBOSE: {code: 'HPBOSE', shortName: 'Himachal Board (HPBOSE)', fullName: 'Himachal Pradesh Board of School Education (HPBOSE)', state: 'Himachal Pradesh', authority: 'HPBOSE / SCERT Himachal', portalHint: 'hpbose.org / ncert.nic.in'},
+  JKBOSE: {code: 'JKBOSE', shortName: 'Jammu & Kashmir (JKBOSE)', fullName: 'Jammu and Kashmir State Board of School Education (JKBOSE)', state: 'Jammu & Kashmir / Ladakh', authority: 'JKBOSE / SCERT J&K', portalHint: 'jkbose.nic.in / scertjk.online'},
+  JAC: {code: 'JAC', shortName: 'Jharkhand Board (JAC)', fullName: 'Jharkhand Academic Council (JAC / JCERT)', state: 'Jharkhand', authority: 'JCERT Jharkhand', portalHint: 'jcert.jharkhand.gov.in'},
+  KSEAB: {code: 'KSEAB', shortName: 'Karnataka Board (KSEAB)', fullName: 'Karnataka School Examination and Assessment Board (KSEAB / KTBS)', state: 'Karnataka', authority: 'KTBS / DSERT Karnataka', portalHint: 'ktbs.kar.nic.in / dsert.karnataka.gov.in'},
+  KBPE: {code: 'KBPE', shortName: 'Kerala State Board (SCERT)', fullName: 'Kerala Board of Public Examinations (KBPE / SCERT Kerala)', state: 'Kerala', authority: 'SCERT Kerala', portalHint: 'scert.kerala.gov.in / samagra.kite.kerala.gov.in'},
+  MPBSE: {code: 'MPBSE', shortName: 'Madhya Pradesh (MPBSE)', fullName: 'Madhya Pradesh Board of Secondary Education (MPBSE)', state: 'Madhya Pradesh', authority: 'SCERT Madhya Pradesh / Rajya Shiksha Kendra', portalHint: 'rskmp.in / mptbc.mp.gov.in'},
+  BOSEM: {code: 'BOSEM', shortName: 'Manipur Board (BOSEM)', fullName: 'Board of Secondary Education, Manipur (BOSEM)', state: 'Manipur', authority: 'BOSEM / SCERT Manipur', portalHint: 'bosem.in / scertmanipur.nic.in'},
+  MBOSE: {code: 'MBOSE', shortName: 'Meghalaya Board (MBOSE)', fullName: 'Meghalaya Board of School Education (MBOSE)', state: 'Meghalaya', authority: 'MBOSE / DERT Meghalaya', portalHint: 'mbose.in / megeducation.gov.in'},
+  MBSE: {code: 'MBSE', shortName: 'Mizoram Board (MBSE)', fullName: 'Mizoram Board of School Education (MBSE)', state: 'Mizoram', authority: 'SCERT Mizoram', portalHint: 'mbse.edu.in / scert.mizoram.gov.in'},
+  NBSE: {code: 'NBSE', shortName: 'Nagaland Board (NBSE)', fullName: 'Nagaland Board of School Education (NBSE)', state: 'Nagaland', authority: 'SCERT Nagaland', portalHint: 'nbsenl.edu.in / scert.nagaland.gov.in'},
+  BSE_ODISHA: {code: 'BSE_ODISHA', shortName: 'Odisha Board (BSE Odisha)', fullName: 'Board of Secondary Education, Odisha (BSE Odisha / TE & SCERT)', state: 'Odisha', authority: 'SCERT Odisha', portalHint: 'scertodisha.nic.in / bseodisha.ac.in'},
+  PSEB: {code: 'PSEB', shortName: 'Punjab Board (PSEB)', fullName: 'Punjab School Education Board (PSEB)', state: 'Punjab', authority: 'PSEB / SCERT Punjab', portalHint: 'pseb.ac.in / epunjabschool.gov.in'},
+  RBSE: {code: 'RBSE', shortName: 'Rajasthan Board (RBSE)', fullName: 'Board of Secondary Education, Rajasthan (RBSE / BSER)', state: 'Rajasthan', authority: 'RSCERT Rajasthan', portalHint: 'rajeduboard.rajasthan.gov.in / rstb.rajasthan.gov.in'},
+  SIKKIM_SCERT: {code: 'SIKKIM_SCERT', shortName: 'Sikkim State Board', fullName: 'Sikkim Board of School Education / SCERT Sikkim', state: 'Sikkim', authority: 'SCERT Sikkim / NCERT', portalHint: 'scertsikkim.nic.in / ncert.nic.in'},
+  TNSCERT: {code: 'TNSCERT', shortName: 'Tamil Nadu Board (Samacheer)', fullName: 'Tamil Nadu State Board (TNSCERT / Samacheer Kalvi)', state: 'Tamil Nadu / Puducherry', authority: 'TNSCERT Samacheer Kalvi', portalHint: 'textbookcorp.tn.gov.in / tnschools.gov.in'},
+  TSBSE: {code: 'TSBSE', shortName: 'Telangana Board (TSBSE)', fullName: 'Telangana State Board of Secondary Education (TSBSE / SCERT)', state: 'Telangana', authority: 'SCERT Telangana', portalHint: 'scert.telangana.gov.in'},
+  TBSE: {code: 'TBSE', shortName: 'Tripura Board (TBSE)', fullName: 'Tripura Board of Secondary Education (TBSE / SCERT Tripura)', state: 'Tripura', authority: 'SCERT Tripura', portalHint: 'scerttripura.org / ncert.nic.in'},
+  UPMSP: {code: 'UPMSP', shortName: 'UP Board (UPMSP)', fullName: 'Uttar Pradesh Madhyamik Shiksha Parishad (UPMSP / Basic Shiksha)', state: 'Uttar Pradesh', authority: 'SCERT Uttar Pradesh / Basic Shiksha Parishad', portalHint: 'basiceducation.up.gov.in / scertup.org / diksha.gov.in'},
+  UBSE: {code: 'UBSE', shortName: 'Uttarakhand Board (UBSE)', fullName: 'Uttarakhand Board of School Education (UBSE)', state: 'Uttarakhand', authority: 'SCERT Uttarakhand', portalHint: 'scert.uk.gov.in / ubse.uk.gov.in'},
+  WBBSE: {code: 'WBBSE', shortName: 'West Bengal Board (WBBSE)', fullName: 'West Bengal Board of Primary & Secondary Education (WBBPE / WBBSE)', state: 'West Bengal', authority: 'WBBPE / SCERT West Bengal', portalHint: 'banglarshiksha.gov.in / wbbpeonline.com'},
+  UT_CBSE_SCERT: {code: 'UT_CBSE_SCERT', shortName: 'Union Territory Board (UT)', fullName: 'UT Education Board (Chandigarh / Andaman & Nicobar / Lakshadweep / DNH & DD)', state: 'Union Territories', authority: 'NCERT / UT SCERT', portalHint: 'ncert.nic.in / diksha.gov.in'},
+};
+
 interface CurriculumFilter {
   classLevel: number;
   boardCode: string;
@@ -65,6 +113,7 @@ interface CurriculumFilter {
   boardName: string;
   boardAuthority: string;
   boardState: string;
+  portalHint: string;
 }
 
 function normalizeCurriculumFilter(body: Record<string, unknown>): CurriculumFilter {
@@ -72,15 +121,36 @@ function normalizeCurriculumFilter(body: Record<string, unknown>): CurriculumFil
   const classLevel = Number.isFinite(parsedClass)
     ? Math.min(5, Math.max(1, Math.round(parsedClass)))
     : 3;
-  const boardCode = String(body.boardCode || 'MSBSHSE').trim().slice(0, 24) || 'MSBSHSE';
-  const boardName =
-    String(body.boardName || 'Maharashtra State Board (MSBSHSE / Balbharati)').trim().slice(0, 120) ||
-    'Maharashtra State Board';
+  const rawCode = String(body.boardCode || '').trim().toUpperCase().slice(0, 24);
+  const canonical = CANONICAL_INDIAN_BOARDS[rawCode];
+  if (canonical) {
+    return {
+      classLevel,
+      boardCode: canonical.code,
+      boardShort: canonical.shortName,
+      boardName: canonical.fullName,
+      boardAuthority: canonical.authority,
+      boardState: canonical.state,
+      portalHint: canonical.portalHint,
+    };
+  }
+  // Fallback if custom/unlisted board metadata was sent
+  const fallback = CANONICAL_INDIAN_BOARDS.CBSE;
+  const boardCode = rawCode || fallback.code;
+  const boardName = String(body.boardName || fallback.fullName).trim().slice(0, 120) || fallback.fullName;
   const boardShort =
-    String(body.boardShort || boardName.split('(')[0] || boardName).trim().slice(0, 60) || boardName;
-  const boardAuthority = String(body.boardAuthority || boardShort).trim().slice(0, 80) || boardShort;
-  const boardState = String(body.boardState || 'India').trim().slice(0, 60) || 'India';
-  return {classLevel, boardCode, boardShort, boardName, boardAuthority, boardState};
+    String(body.boardShort || boardName.split('(')[0] || boardName).trim().slice(0, 60) || fallback.shortName;
+  const boardAuthority = String(body.boardAuthority || fallback.authority).trim().slice(0, 80) || boardShort;
+  const boardState = String(body.boardState || fallback.state).trim().slice(0, 60) || fallback.state;
+  return {
+    classLevel,
+    boardCode,
+    boardShort,
+    boardName,
+    boardAuthority,
+    boardState,
+    portalHint: fallback.portalHint,
+  };
 }
 
 function describeClassLevelScope(classLevel: number): string {
@@ -245,7 +315,11 @@ const studyInfoCache = createTtlCache<{studySummary: string; sources: Array<{tit
   80,
   15 * 60 * 1000,
 );
-const discoverCache = createTtlCache<Array<Record<string, unknown>>>(40, 15 * 60 * 1000);
+const discoverCache = createTtlCache<{
+  chapters: Array<Record<string, unknown>>;
+  sources: Array<{title: string; url: string}>;
+  syncedFromGoogle: boolean;
+}>(60, 20 * 60 * 1000);
 const parentReportCache = createTtlCache<{summary: string; doingWellIn: string; waysToHelpAtHome: string}>(
   60,
   5 * 60 * 1000,
@@ -560,7 +634,8 @@ Return JSON matching the schema with:
 - explanation (3-4 simple spoken sentences explaining the concept clearly for Class ${filter.classLevel} under ${filter.boardName})
 - extractedTextSummary (concise 1-2 sentence summary of what is on the page)
 - story (a fun 4-sentence relatable Indian story suitable for Class ${filter.classLevel} in ${filter.boardState} teaching this exact concept/poem/lesson)
-- quizQuestions (array of 3 simple oral comprehension questions at Class ${filter.classLevel} level in ${String(languageName)}).`,
+- quizQuestions (array of 3 simple oral comprehension questions at Class ${filter.classLevel} level in ${String(languageName)})
+- curriculumMatchNote (1 short friendly sentence confirming how this aligns with Class ${filter.classLevel} ${filter.boardShort} / ${filter.boardAuthority}, or gently noting if the uploaded page appears to be from a different grade while still explaining it clearly at Class ${filter.classLevel} level).`,
       });
 
       const response = await generateWithFallback(ai, {
@@ -584,6 +659,7 @@ Return JSON matching the schema with:
                 type: Type.ARRAY,
                 items: {type: Type.STRING},
               },
+              curriculumMatchNote: {type: Type.STRING},
             },
             required: [
               'imageReadable',
@@ -597,6 +673,7 @@ Return JSON matching the schema with:
               'extractedTextSummary',
               'story',
               'quizQuestions',
+              'curriculumMatchNote',
             ],
           },
         },
@@ -622,6 +699,14 @@ Return JSON matching the schema with:
           quizQuestions: Array.isArray(parsed.quizQuestions)
             ? parsed.quizQuestions.slice(0, 3).map(String)
             : [],
+          curriculumMatchNote: String(parsed.curriculumMatchNote || ''),
+          appliedFilter: {
+            classLevel: filter.classLevel,
+            boardCode: filter.boardCode,
+            boardShort: filter.boardShort,
+            boardAuthority: filter.boardAuthority,
+            languageCode: String(languageCode),
+          },
         },
       });
     } catch (err) {
@@ -757,7 +842,7 @@ Write a concise, kid-friendly 2-3 sentence study summary in simple ${String(lang
     }
   });
 
-  // 2d. My Textbooks — Discover Class 1-5 Board-synced textbooks & chapters (BoardTextbookRepository.kt)
+  // 2d. My Textbooks — Discover & auto-download Class 1-5 Board + Language textbooks via Google Search grounding
   app.post('/api/textbook/discover', async (req: Request, res: Response) => {
     try {
       const body = (req.body || {}) as Record<string, unknown>;
@@ -768,61 +853,157 @@ Write a concise, kid-friendly 2-3 sentence study summary in simple ${String(lang
       } = body;
 
       const filter = normalizeCurriculumFilter(body);
-      const cacheKey = `${filter.classLevel}::${filter.boardCode}::${String(languageCode)}`;
-      const chapters = await discoverCache.getOrCompute(cacheKey, async () => {
+      const cleanLangCode = String(languageCode).trim().toLowerCase().slice(0, 12) || 'mr';
+      const cacheKey = `${filter.classLevel}::${filter.boardCode}::${cleanLangCode}`;
+
+      const discovered = await discoverCache.getOrCompute(cacheKey, async () => {
         const ai = getAiClient();
-        const response = await generateWithFallback(ai, {
-          contents: `${buildCurriculumFilterBlock(filter)}
-List 5 authentic, well-known Class ${filter.classLevel} primary school textbook chapters/poems/stories strictly from ${filter.boardName} (${filter.boardAuthority}, ${filter.boardState}) suitable for a Class ${filter.classLevel} student learning in ${String(languageName)} (${String(languageNative)}).
+        const searchPrompt = `${buildCurriculumFilterBlock(filter)}
+
+Use Google Search to find the REAL, official required school textbooks and key chapters/poems/stories for:
+- Class: Class ${filter.classLevel}
+- Education Board: ${filter.boardName} (${filter.boardAuthority}, ${filter.boardState})
+- Medium / Learning Language: ${String(languageName)} (${String(languageNative)})
+- Official portals to check if available: ${filter.portalHint}
+
+Find 6 authentic required textbooks/chapters covering the core Class ${filter.classLevel} subjects for ${filter.boardShort} in ${String(languageName)} medium (e.g., ${String(languageName)} Language textbook poem/story, Mathematics textbook chapter, EVS / Science textbook chapter, English reader chapter if part of syllabus, and Moral/Heritage story).
 Do NOT include chapters from other classes or other education boards.
-Include a mix of Poem, Story, Science (EVS), and Maths chapters matching Class ${filter.classLevel}.
-Write titles, summaries, and short 2-3 sentence teacher recitationText in ${String(languageName)} (${String(languageNative)}) (with English for English chapters). Avoid markdown formatting.`,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: {type: Type.STRING},
-                  subject: {type: Type.STRING},
-                  type: {type: Type.STRING},
-                  summary: {type: Type.STRING},
-                  recitationText: {type: Type.STRING},
+
+Return ONLY a valid JSON array (no extra prose before or after) where each item has:
+- "bookTitle": official Class ${filter.classLevel} ${filter.boardShort} textbook name (e.g. "Balbharati Class 3", "NCERT Rimjhim Class 3", "Samacheer Kalvi Term 1", etc.)
+- "title": chapter, poem, or lesson title in ${String(languageName)} (${String(languageNative)})
+- "subject": subject name
+- "type": one of "Poem", "Story", "Lesson", "Science", "Maths"
+- "summary": 2-sentence kid-friendly Class ${filter.classLevel} summary in ${String(languageName)} (${String(languageNative)})
+- "recitationText": 3-4 warm spoken teacher sentences teaching this chapter aloud in ${String(languageName)} (${String(languageNative)}) without markdown symbols.`;
+
+        let groundedResponse;
+        let syncedFromGoogle = true;
+        try {
+          groundedResponse = await generateWithFallback(ai, {
+            contents: searchPrompt,
+            config: {
+              tools: [{googleSearch: {}}],
+            },
+          });
+        } catch (err) {
+          // If Google Search grounding tool hits a transient rate limit, fall back cleanly so books still download
+          if (isRateLimitError(err)) {
+            syncedFromGoogle = false;
+            groundedResponse = await generateWithFallback(ai, {
+              contents: searchPrompt,
+              config: {
+                responseMimeType: 'application/json',
+              },
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        const chunks = groundedResponse.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        const sources: Array<{title: string; url: string}> = [];
+        const seenUrls = new Set<string>();
+        for (const ch of chunks) {
+          const uri = ch?.web?.uri;
+          const title = ch?.web?.title;
+          if (uri && !seenUrls.has(uri)) {
+            seenUrls.add(uri);
+            sources.push({title: title || `${filter.boardShort} Class ${filter.classLevel} Textbook`, url: uri});
+            if (sources.length >= 6) break;
+          }
+        }
+
+        const rawText = (groundedResponse.text || '').trim();
+        let parsed: unknown = null;
+
+        const tryParseJsonArray = (input: string): Array<Record<string, unknown>> | null => {
+          const cleaned = input.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+          const start = cleaned.indexOf('[');
+          const end = cleaned.lastIndexOf(']');
+          if (start === -1 || end === -1 || end <= start) return null;
+          try {
+            const candidate = JSON.parse(cleaned.slice(start, end + 1));
+            return Array.isArray(candidate) && candidate.length > 0 ? candidate : null;
+          } catch {
+            return null;
+          }
+        };
+
+        parsed = tryParseJsonArray(rawText);
+
+        // If Google Search returned grounded prose instead of raw JSON, structure it cleanly with schema enforcement
+        if (!parsed) {
+          const structuredResp = await generateWithFallback(ai, {
+            contents: `Convert the following Google-verified Class ${filter.classLevel} ${filter.boardName} (${filter.boardAuthority}) ${String(languageName)} textbook information into a JSON array of 6 chapters strictly matching Class ${filter.classLevel}, ${filter.boardName}, and ${String(languageName)} (${String(languageNative)}). Avoid markdown formatting.\n\nSource notes:\n${rawText.slice(0, 6000)}`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    bookTitle: {type: Type.STRING},
+                    title: {type: Type.STRING},
+                    subject: {type: Type.STRING},
+                    type: {type: Type.STRING},
+                    summary: {type: Type.STRING},
+                    recitationText: {type: Type.STRING},
+                  },
+                  required: ['bookTitle', 'title', 'subject', 'type', 'summary', 'recitationText'],
                 },
-                required: ['title', 'subject', 'type', 'summary', 'recitationText'],
               },
             },
-          },
-        });
+          });
+          parsed = JSON.parse((structuredResp.text || '[]').trim());
+        }
 
-        const parsed = JSON.parse((response.text || '[]').trim());
         if (!Array.isArray(parsed) || parsed.length === 0) {
-          throw new Error('Could not discover chapters for this Class and Board.');
+          throw new Error('Could not discover textbooks for this Class, Board, and Language.');
         }
 
         const validTypes = new Set(['Poem', 'Story', 'Lesson', 'Science', 'Maths']);
-        return parsed.slice(0, 6).map((item, idx) => {
+        const savedAt = Date.now();
+        const chapters = parsed.slice(0, 6).map((item: Record<string, unknown>, idx: number) => {
           const rawType = String(item.type || 'Lesson');
           const normalizedType =
             Array.from(validTypes).find((t) => t.toLowerCase() === rawType.toLowerCase()) || 'Lesson';
+          const matchedSource = sources[idx % Math.max(1, sources.length)];
           return {
-            id: `disc-${filter.boardCode}-${filter.classLevel}-${Date.now()}-${idx}`,
-            title: String(item.title || `Chapter ${idx + 1}`),
-            subject: String(item.subject || filter.boardAuthority),
-            languageCode: String(languageCode),
+            id: `google-${filter.boardCode}-${filter.classLevel}-${cleanLangCode}-${idx + 1}`,
+            bookTitle: String(item.bookTitle || `${filter.boardAuthority} Class ${filter.classLevel}`).slice(0, 120),
+            title: String(item.title || `Chapter ${idx + 1}`).slice(0, 140),
+            subject: String(item.subject || filter.boardAuthority).slice(0, 80),
+            languageCode: cleanLangCode,
             classLevel: filter.classLevel,
             boardCode: filter.boardCode,
             boardShort: filter.boardShort,
             type: normalizedType,
             summary: String(item.summary || ''),
             recitationText: String(item.recitationText || item.summary || ''),
-            downloaded: false,
+            downloaded: true,
+            syncedFromGoogle: syncedFromGoogle,
+            sourceUrl: matchedSource?.url,
+            sourceTitle: matchedSource?.title,
+            savedAt,
           };
         });
+
+        return {chapters, sources, syncedFromGoogle};
       });
 
-      res.json({chapters});
+      res.json({
+        chapters: discovered.chapters,
+        sources: discovered.sources,
+        syncedFromGoogle: discovered.syncedFromGoogle,
+        appliedFilter: {
+          classLevel: filter.classLevel,
+          boardCode: filter.boardCode,
+          boardShort: filter.boardShort,
+          boardAuthority: filter.boardAuthority,
+          languageCode: cleanLangCode,
+        },
+      });
     } catch (err) {
       const {status, message} = mapErrorStatus(err);
       res.status(status).json({error: message});

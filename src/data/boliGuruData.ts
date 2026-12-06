@@ -39,6 +39,7 @@ export interface StudentProfile {
 
 export interface TextbookChapter {
   id: string;
+  bookTitle?: string;
   title: string;
   subject: string;
   languageCode: string;
@@ -49,6 +50,10 @@ export interface TextbookChapter {
   summary: string;
   recitationText: string;
   downloaded: boolean;
+  syncedFromGoogle?: boolean;
+  sourceUrl?: string;
+  sourceTitle?: string;
+  savedAt?: number;
 }
 
 export type QuizDifficulty = 'EASY' | 'MEDIUM' | 'CHALLENGING';
@@ -95,6 +100,14 @@ export interface TextbookAnalysisResult {
   extractedTextSummary: string;
   story: string;
   quizQuestions: string[];
+  curriculumMatchNote?: string;
+  appliedFilter?: {
+    classLevel: number;
+    boardCode: string;
+    boardShort: string;
+    boardAuthority: string;
+    languageCode: string;
+  };
 }
 
 export interface StudySourceLink {
@@ -717,11 +730,14 @@ export function getStarterChaptersForFilter(
   language: BoliLanguage,
 ): TextbookChapter[] {
   const cls = Math.min(5, Math.max(1, Math.round(classLevel || 3)));
-  const boardKey = `${board.code}-${cls}`;
+  const boardKey = `${board.code}-${cls}-${language.code}`;
 
-  // Include matching curated offline classics if they match both Class and Board
+  // Include matching curated offline classics ONLY when Class, Board, AND Language all match
   const curatedMatches = DEFAULT_TEXTBOOK_CHAPTERS.filter(
-    (ch) => ch.classLevel === cls && ch.boardCode === board.code,
+    (ch) =>
+      ch.classLevel === cls &&
+      ch.boardCode === board.code &&
+      ch.languageCode === language.code,
   );
 
   const classTemplates: Record<
@@ -882,21 +898,72 @@ export function getStarterChaptersForFilter(
     ],
   };
 
-  const generated: TextbookChapter[] = (classTemplates[cls] || classTemplates[3]).map((item, idx) => ({
+  const generated: TextbookChapter[] = (classTemplates[cls] || classTemplates[3]).map((item) => ({
     id: `starter-${boardKey}-${item.slug}`,
+    bookTitle: `${board.authority} Class ${cls} (${language.englishName})`,
     title: item.title,
     subject: item.subject,
-    languageCode: language.code === 'mr' || language.code === 'hi' ? 'en' : 'en',
+    languageCode: language.code,
     classLevel: cls,
     boardCode: board.code,
     boardShort: board.shortName,
     type: item.type,
     summary: item.summary,
     recitationText: item.recitationText,
-    downloaded: idx === 0,
+    downloaded: true,
+    syncedFromGoogle: false,
   }));
 
   return [...curatedMatches, ...generated];
+}
+
+export interface OfflineBookPack {
+  chapters: TextbookChapter[];
+  sources: StudySourceLink[];
+  syncedFromGoogle: boolean;
+  lastSyncedAt: number;
+}
+
+const OFFLINE_BOOKS_STORAGE_PREFIX = 'boliguru_offline_books_v2_';
+
+export function buildCurriculumFilterKey(
+  boardCode: string,
+  classLevel: number,
+  languageCode: string,
+): string {
+  const cls = Math.min(5, Math.max(1, Math.round(classLevel || 3)));
+  return `${boardCode.toUpperCase()}::${cls}::${languageCode.toLowerCase()}`;
+}
+
+export function loadOfflineBookPacks(uid: string): Record<string, OfflineBookPack> {
+  if (typeof window === 'undefined' || !uid) return {};
+  try {
+    const raw = window.localStorage.getItem(`${OFFLINE_BOOKS_STORAGE_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, OfflineBookPack>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+export function saveOfflineBookPacks(uid: string, packs: Record<string, OfflineBookPack>): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(`${OFFLINE_BOOKS_STORAGE_PREFIX}${uid}`, JSON.stringify(packs));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function clearOfflineBookPacks(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.removeItem(`${OFFLINE_BOOKS_STORAGE_PREFIX}${uid}`);
+  } catch {
+    // ignore
+  }
 }
 
 export const QUIZ_SUBJECTS = [

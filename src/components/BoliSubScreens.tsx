@@ -47,6 +47,7 @@ import {
   QuizQuestion,
   StudentProfile,
   StudyInfoResult,
+  StudySourceLink,
   TextbookAnalysisResult,
   TextbookChapter,
 } from '../data/boliGuruData';
@@ -857,6 +858,8 @@ export function TextbookPhotoView({
   profile,
   language,
   board,
+  syncedChapters,
+  isSyncingBooks,
   isLoadingSpeech,
   isListening,
   isTranscribing,
@@ -872,6 +875,8 @@ export function TextbookPhotoView({
   profile: StudentProfile;
   language: BoliLanguage;
   board: EducationBoard;
+  syncedChapters: TextbookChapter[];
+  isSyncingBooks: boolean;
   isLoadingSpeech: boolean;
   isListening: boolean;
   isTranscribing: boolean;
@@ -961,9 +966,12 @@ export function TextbookPhotoView({
     }
   };
 
-  const handleExplain = async () => {
+  const lastAnalyzedFilterRef = useRef<string>('');
+  const activeFilterSignature = `${board.code}::${profile.classLevel}::${language.code}`;
+
+  const handleExplain = async (topicOverride?: string) => {
     if (isAnalyzing) return;
-    const cleanTopic = topic.trim();
+    const cleanTopic = (topicOverride !== undefined ? topicOverride : topic).trim();
     if (!imageBase64 && !cleanTopic) {
       setApiError('Please choose a textbook photo or enter a poem/chapter name first.');
       return;
@@ -975,6 +983,7 @@ export function TextbookPhotoView({
     setStudyInfo(null);
     setEvalFeedback(null);
     setActiveTab(0);
+    lastAnalyzedFilterRef.current = activeFilterSignature;
 
     try {
       const resp = await fetch('/api/textbook', {
@@ -1022,6 +1031,22 @@ export function TextbookPhotoView({
       setIsAnalyzing(false);
     }
   };
+
+  // Whenever the student switches Class, Education Board, or Language while viewing an explanation,
+  // clear the mismatched result and automatically re-explain strictly for the new Class + Board + Language.
+  useEffect(() => {
+    if (!lastAnalyzedFilterRef.current || lastAnalyzedFilterRef.current === activeFilterSignature) {
+      return;
+    }
+    if (result && (imageBase64 || topic.trim())) {
+      void handleExplain();
+    } else {
+      setResult(null);
+      setStudyInfo(null);
+      setEvalFeedback(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFilterSignature]);
 
   const evaluateQuizAnswer = async (questionIdx: number, question: string, answer: string) => {
     const cleanAns = answer.trim();
@@ -1127,9 +1152,37 @@ export function TextbookPhotoView({
             onKeyDown={(e) => {
               if (e.key === 'Enter') void handleExplain();
             }}
-            placeholder="Optional: Poem or Chapter name"
+            placeholder={`Optional: Class ${profile.classLevel} (${board.shortName}) poem or chapter`}
             className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
           />
+
+          {/* Background-checked Class + Board + Language syllabus quick picks */}
+          <div className="flex flex-col gap-1.5 rounded-2xl border border-[#00796B]/20 bg-[var(--bg-peacock-container)]/40 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold text-[#00796B]">
+              <span>
+                Verified Syllabus: Class {profile.classLevel} · {board.authority}
+              </span>
+              {isSyncingBooks && <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />}
+            </div>
+            {syncedChapters.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {syncedChapters.slice(0, 3).map((ch) => (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={() => {
+                      setTopic(ch.title);
+                      void handleExplain(ch.title);
+                    }}
+                    className="max-w-full truncate rounded-lg border border-[#00796B]/30 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--bg-ink)] hover:border-[#00796B] cursor-pointer"
+                  >
+                    {ch.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
 
@@ -1145,7 +1198,9 @@ export function TextbookPhotoView({
               <BookOpen className="h-4 w-4" aria-hidden="true" />
             )}
             <span>
-              {isAnalyzing ? 'Reading Textbook...' : `Teach Me in ${language.nativeName}`}
+              {isAnalyzing
+                ? `Explaining for Class ${profile.classLevel} (${board.shortName})...`
+                : `Teach Me in ${language.nativeName}`}
             </span>
           </button>
         </div>
@@ -1349,6 +1404,11 @@ export function TextbookPhotoView({
                   <p className="text-sm leading-relaxed text-[var(--bg-ink)]">
                     {result.explanation}
                   </p>
+                  {result.curriculumMatchNote && (
+                    <div className="rounded-xl border border-[#00796B]/25 bg-[var(--bg-peacock-container)]/50 px-3 py-2 text-xs font-bold text-[#00796B]">
+                      Class {profile.classLevel} · {board.shortName}: {result.curriculumMatchNote}
+                    </div>
+                  )}
                   {result.extractedTextSummary && (
                     <div className="rounded-2xl bg-[var(--bg-surface-variant)] p-3 text-xs leading-relaxed text-[var(--bg-ink)]">
                       <strong>Page Summary:</strong> {result.extractedTextSummary}
@@ -1480,6 +1540,11 @@ export function MyTextbooksView({
   language,
   board,
   chapters,
+  googleSources,
+  syncedFromGoogle,
+  isSyncingBooks,
+  syncError,
+  onClearSyncError,
   isListening,
   isTranscribing,
   sttSupported,
@@ -1499,6 +1564,11 @@ export function MyTextbooksView({
   language: BoliLanguage;
   board: EducationBoard;
   chapters: TextbookChapter[];
+  googleSources: StudySourceLink[];
+  syncedFromGoogle: boolean;
+  isSyncingBooks: boolean;
+  syncError: string | null;
+  onClearSyncError: () => void;
   isListening: boolean;
   isTranscribing: boolean;
   sttSupported: boolean;
@@ -1515,28 +1585,27 @@ export function MyTextbooksView({
   onBack: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [isDiscovering, setIsDiscovering] = useState(false);
-  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const handleDiscover = async () => {
-    if (isDiscovering) return;
-    setDiscoverError(null);
-    setIsDiscovering(true);
+    if (isSyncingBooks) return;
+    setLocalError(null);
+    onClearSyncError();
     try {
       await onDiscoverChapters();
     } catch (err) {
-      setDiscoverError(
-        err instanceof Error ? err.message : 'Unable to discover board textbooks right now.',
+      setLocalError(
+        err instanceof Error ? err.message : 'Unable to download board textbooks from Google right now.',
       );
-    } finally {
-      setIsDiscovering(false);
     }
   };
 
+  // Strictly match ALL THREE curriculum filters: Class + Board + Language
   const scopedChapters = chapters.filter(
     (ch) =>
       ch.classLevel === profile.classLevel &&
-      (!ch.boardCode || ch.boardCode === board.code),
+      ch.boardCode === board.code &&
+      ch.languageCode === language.code,
   );
 
   const filtered = scopedChapters.filter((ch) => {
@@ -1544,30 +1613,33 @@ export function MyTextbooksView({
     if (!q) return true;
     return (
       ch.title.toLowerCase().includes(q) ||
+      (ch.bookTitle || '').toLowerCase().includes(q) ||
       ch.subject.toLowerCase().includes(q) ||
       ch.summary.toLowerCase().includes(q) ||
       ch.type.toLowerCase().includes(q)
     );
   });
 
-  const allDownloaded = scopedChapters.length > 0 && scopedChapters.every((c) => c.downloaded);
+  const offlineCount = scopedChapters.filter((c) => c.downloaded).length;
+  const allDownloaded = scopedChapters.length > 0 && offlineCount === scopedChapters.length;
+  const activeError = localError || syncError;
 
   return (
     <div className="flex flex-1 flex-col">
       <SubScreenHeader
         title="My Textbooks"
-        subtitle={`Class ${profile.classLevel} • ${board.shortName} (${language.nativeName})`}
+        subtitle={`Class ${profile.classLevel} • ${board.shortName} • ${language.nativeName}`}
         onBack={onBack}
         rightSlot={
           <button
             type="button"
-            disabled={isDiscovering}
+            disabled={isSyncingBooks}
             onClick={() => void handleDiscover()}
-            aria-label={`Refresh Class ${profile.classLevel} books`}
-            title={`Discover Class ${profile.classLevel} ${board.shortName} books`}
+            aria-label={`Sync Class ${profile.classLevel} ${board.shortName} books from Google`}
+            title={`Re-download Class ${profile.classLevel} ${board.shortName} (${language.englishName}) books from Google`}
             className="grid h-10 w-10 place-items-center rounded-full text-[#00796B] hover:bg-black/5 disabled:opacity-50 cursor-pointer"
           >
-            <RefreshCw className={`h-5 w-5 ${isDiscovering ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-5 w-5 ${isSyncingBooks ? 'animate-spin' : ''}`} />
           </button>
         }
       />
@@ -1576,14 +1648,18 @@ export function MyTextbooksView({
         <div className="rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-peacock-container)] p-4.5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2 font-display text-lg font-bold text-[var(--bg-on-peacock-container)] sm:text-xl">
+              <div className="flex flex-wrap items-center gap-2 font-display text-lg font-bold text-[var(--bg-on-peacock-container)] sm:text-xl">
                 <BookOpen className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <span>
-                  Class {profile.classLevel} · {board.shortName}
+                  Class {profile.classLevel} · {board.shortName} · {language.nativeName}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-[var(--bg-on-peacock-container)]/80 sm:text-sm">
-                Search poems or stories by typing or speaking, discover {board.authority} chapters, listen offline, or play a quiz.
+              <p className="mt-1 text-xs text-[var(--bg-on-peacock-container)]/85 sm:text-sm">
+                {isSyncingBooks
+                  ? `Checking Google & downloading required Class ${profile.classLevel} ${board.authority} (${language.englishName}) books into offline storage...`
+                  : syncedFromGoogle
+                    ? `${offlineCount} Class ${profile.classLevel} ${board.authority} (${language.englishName}) books fetched from Google and saved offline.`
+                    : `Search poems or stories by typing or speaking, auto-download ${board.authority} books from Google, listen offline, or play a quiz.`}
               </p>
             </div>
             <button
@@ -1593,16 +1669,17 @@ export function MyTextbooksView({
               className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#00796B] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-50 cursor-pointer"
             >
               <CloudDownload className="h-4 w-4" aria-hidden="true" />
-              <span>{allDownloaded ? 'All Offline' : 'Save All Offline'}</span>
+              <span>{allDownloaded ? `All ${offlineCount} Saved Offline` : 'Save All Offline'}</span>
             </button>
           </div>
+
           <div className="mt-4 flex flex-col gap-2.5 md:flex-row md:items-center">
             <div className="flex flex-1 gap-2">
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search poem, story, chapter..."
+                placeholder={`Search Class ${profile.classLevel} ${board.shortName} books, poems, stories...`}
                 className="flex-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-surface)] px-4 py-2.5 text-sm text-[var(--bg-ink)]"
               />
               {sttSupported && (
@@ -1629,26 +1706,61 @@ export function MyTextbooksView({
             </div>
             <button
               type="button"
-              disabled={isDiscovering}
+              disabled={isSyncingBooks}
               onClick={() => void handleDiscover()}
               className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-[#00796B]/35 bg-[var(--bg-surface)] px-4 py-2 text-xs font-extrabold text-[#00796B] disabled:opacity-55 cursor-pointer"
             >
-              {isDiscovering ? (
+              {isSyncingBooks ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               <span>
-                {isDiscovering
-                  ? `Finding Class ${profile.classLevel} ${board.shortName} Chapters...`
-                  : `Load Class ${profile.classLevel} (${board.shortName}) Chapters`}
+                {isSyncingBooks
+                  ? `Downloading from Google...`
+                  : `Sync Class ${profile.classLevel} Books from Google`}
               </span>
             </button>
           </div>
+
+          {googleSources.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#00796B]/15 pt-3">
+              <span className="text-[11px] font-extrabold text-[#00796B]">
+                Verified Google Textbook Sources:
+              </span>
+              {googleSources.slice(0, 4).map((src) => (
+                <a
+                  key={src.url}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex max-w-[230px] items-center gap-1 rounded-lg border border-[#00796B]/25 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-bold text-[#00796B] hover:bg-[var(--bg-cream)]"
+                >
+                  <span className="truncate">{src.title}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          )}
         </div>
 
-        {discoverError && (
-          <InlineAlert message={discoverError} onDismiss={() => setDiscoverError(null)} />
+        {isSyncingBooks && (
+          <div className="flex items-center gap-2.5 rounded-2xl border border-[#00796B]/25 bg-[var(--bg-surface)] px-4 py-3 text-xs font-bold text-[#00796B]">
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+            <span>
+              Background check running: searching Google for Class {profile.classLevel} {board.shortName} ({language.englishName}) textbooks and saving them to offline My Textbooks...
+            </span>
+          </div>
+        )}
+
+        {activeError && (
+          <InlineAlert
+            message={activeError}
+            onDismiss={() => {
+              setLocalError(null);
+              onClearSyncError();
+            }}
+          />
         )}
         {recognitionError && (
           <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
@@ -1681,33 +1793,53 @@ export function MyTextbooksView({
             filtered.map((ch) => (
               <article
                 key={ch.id}
-                className="rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4"
+                className="flex flex-col justify-between rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="text-[11px] font-bold text-[#00796B]">
-                      Class {ch.classLevel} • {ch.boardShort || board.shortName} • {ch.subject} • {ch.type}
-                    </span>
-                    <h3 className="mt-0.5 font-display text-base font-bold text-[var(--bg-ink)]">
-                      {ch.title}
-                    </h3>
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[11px] font-bold text-[#00796B]">
+                        Class {ch.classLevel} • {ch.boardShort || board.shortName} • {ch.subject} • {ch.type}
+                      </span>
+                      {ch.bookTitle && (
+                        <div className="mt-0.5 truncate text-[11px] font-extrabold text-[#E65100]">
+                          {ch.bookTitle}
+                        </div>
+                      )}
+                      <h3 className="mt-0.5 font-display text-base font-bold text-[var(--bg-ink)]">
+                        {ch.title}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleDownload(ch.id)}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                        ch.downloaded
+                          ? 'bg-[var(--bg-banyan-container)] text-[var(--bg-on-banyan-container)]'
+                          : 'bg-[var(--bg-surface-variant)] text-[var(--bg-muted)]'
+                      }`}
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                      <span>{ch.downloaded ? 'Saved Offline' : 'Save Offline'}</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleDownload(ch.id)}
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
-                      ch.downloaded
-                        ? 'bg-[var(--bg-banyan-container)] text-[var(--bg-on-banyan-container)]'
-                        : 'bg-[var(--bg-surface-variant)] text-[var(--bg-muted)]'
-                    }`}
-                  >
-                    <Download className="h-3 w-3" aria-hidden="true" />
-                    <span>{ch.downloaded ? 'Offline Ready' : 'Save Offline'}</span>
-                  </button>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-muted)]">
+                    {ch.summary}
+                  </p>
+                  {ch.sourceUrl && (
+                    <a
+                      href={ch.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex max-w-full items-center gap-1 text-[11px] font-bold text-[#00796B] hover:underline"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {ch.sourceTitle || 'Google Textbook Reference'}
+                      </span>
+                    </a>
+                  )}
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-muted)]">
-                  {ch.summary}
-                </p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   <button
                     type="button"
