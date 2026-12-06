@@ -1,0 +1,208 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Private student learning profile created after guardian Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID matching the document ID."
+        },
+        "childName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Student's first name or nickname."
+        },
+        "classLevel": {
+          "type": "integer",
+          "description": "Primary school grade from 1 to 5."
+        },
+        "boardCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Indian school education board code (e.g., MSBSHSE, CBSE)."
+        },
+        "languageCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "pattern": "^[a-z\\-]+$",
+          "description": "Student's primary learning language code."
+        },
+        "parentLanguageCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "pattern": "^[a-z\\-]+$",
+          "description": "Parent Mode report language code."
+        },
+        "parentPinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hash of the guardian's 4-digit Parent Mode PIN."
+        },
+        "guardianConsent": {
+          "type": "boolean",
+          "description": "Guardian child-privacy consent flag."
+        },
+        "stars": {
+          "type": "integer",
+          "description": "Total learning stars earned by the student."
+        },
+        "sessionsCompleted": {
+          "type": "integer",
+          "description": "Total completed learning sessions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "childName",
+        "classLevel",
+        "boardCode",
+        "languageCode",
+        "parentLanguageCode",
+        "parentPinHash",
+        "guardianConsent",
+        "stars",
+        "sessionsCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OfflineLesson": {
+      "title": "OfflineLesson",
+      "description": "Saved voice lesson or textbook recap under a student's private profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Short chapter or lesson title."
+        },
+        "spokenText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Teacher explanation text saved for replay."
+        },
+        "storyText": {
+          "type": "string",
+          "maxLength": 3000,
+          "description": "Optional related story text."
+        },
+        "languageCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "pattern": "^[a-z\\-]+$",
+          "description": "Language code of the saved lesson."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the lesson was saved."
+        }
+      },
+      "required": ["ownerId", "title", "spokenText", "languageCode", "createdAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Completed quiz result stored under a student's private profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Quiz topic title."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Subject name."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Number of correct answers."
+        },
+        "total": {
+          "type": "integer",
+          "description": "Total number of quiz questions."
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["EASY", "MEDIUM", "CHALLENGING"],
+          "description": "Quiz difficulty level."
+        },
+        "languageCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 12,
+          "pattern": "^[a-z\\-]+$",
+          "description": "Language code of the quiz."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the quiz was completed."
+        }
+      },
+      "required": [
+        "ownerId",
+        "topic",
+        "subject",
+        "score",
+        "total",
+        "difficulty",
+        "languageCode",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {"$ref": "#/entities/StudentProfile"},
+      "description": "Private student profile owned exclusively by the authenticated guardian userId."
+    },
+    "/users/{userId}/lessons/{lessonId}": {
+      "schema": {"$ref": "#/entities/OfflineLesson"},
+      "description": "Private saved lessons belonging to the student profile at /users/{userId}."
+    },
+    "/users/{userId}/quizAttempts/{attemptId}": {
+      "schema": {"$ref": "#/entities/QuizAttempt"},
+      "description": "Private completed quiz attempts belonging to the student profile at /users/{userId}."
+    }
+  }
+}

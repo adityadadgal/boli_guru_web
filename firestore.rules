@@ -1,0 +1,174 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Entity Validation Blueprint: StudentProfile
+    function isValidStudentProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'childName',
+          'classLevel',
+          'boardCode',
+          'languageCode',
+          'parentLanguageCode',
+          'parentPinHash',
+          'guardianConsent',
+          'stars',
+          'sessionsCompleted',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'childName',
+          'classLevel',
+          'boardCode',
+          'languageCode',
+          'parentLanguageCode',
+          'parentPinHash',
+          'guardianConsent',
+          'stars',
+          'sessionsCompleted',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 60
+        && data.classLevel is int && data.classLevel >= 1 && data.classLevel <= 5
+        && data.boardCode is string && data.boardCode.size() >= 2 && data.boardCode.size() <= 24 && data.boardCode.matches('^[A-Z0-9_\\-]+$')
+        && data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 12 && data.languageCode.matches('^[a-z\\-]+$')
+        && data.parentLanguageCode is string && data.parentLanguageCode.size() >= 2 && data.parentLanguageCode.size() <= 12 && data.parentLanguageCode.matches('^[a-z\\-]+$')
+        && data.parentPinHash is string && data.parentPinHash.size() == 64 && data.parentPinHash.matches('^[a-f0-9]{64}$')
+        && data.guardianConsent is bool && data.guardianConsent == true
+        && data.stars is int && data.stars >= 0 && data.stars <= 100000
+        && data.sessionsCompleted is int && data.sessionsCompleted >= 0 && data.sessionsCompleted <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity Validation Blueprint: OfflineLesson
+    function isValidOfflineLesson(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'spokenText', 'languageCode', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'spokenText', 'storyText', 'languageCode', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.spokenText is string && data.spokenText.size() >= 1 && data.spokenText.size() <= 2000
+        && (!('storyText' in data) || (data.storyText is string && data.storyText.size() <= 3000))
+        && data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 12 && data.languageCode.matches('^[a-z\\-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    // Entity Validation Blueprint: QuizAttempt
+    function isValidQuizAttempt(data, userId) {
+      return data.keys().hasAll(['ownerId', 'topic', 'subject', 'score', 'total', 'difficulty', 'languageCode', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'topic', 'subject', 'score', 'total', 'difficulty', 'languageCode', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 120
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 60
+        && data.score is int && data.score >= 0 && data.score <= 20
+        && data.total is int && data.total >= 1 && data.total <= 20 && data.score <= data.total
+        && data.difficulty is string && data.difficulty.size() <= 16 && data.difficulty in ['EASY', 'MEDIUM', 'CHALLENGING']
+        && data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 12 && data.languageCode.matches('^[a-z\\-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    // Private Student Profile
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidStudentProfile(incoming(), userId)
+        && incoming().stars == 0
+        && incoming().sessionsCompleted == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidStudentProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update child learning profile or Parent Mode settings
+          incoming().diff(existing()).affectedKeys().hasOnly(['childName', 'classLevel', 'boardCode', 'languageCode', 'parentLanguageCode', 'parentPinHash', 'updatedAt'])
+          // Action: Increment learning stars and completed sessions
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['stars', 'sessionsCompleted', 'updatedAt'])
+            && incoming().stars >= existing().stars
+            && incoming().sessionsCompleted >= existing().sessionsCompleted
+          )
+        );
+
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      // Master-Gated Subcollection: Saved Offline Lessons
+      match /lessons/{lessonId} {
+        allow get: if isValidId(userId) && isValidId(lessonId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId)
+          && isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(lessonId)
+          && isVerifiedOwner(userId)
+          && isValidOfflineLesson(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(lessonId) && isVerifiedOwner(userId);
+      }
+
+      // Master-Gated Subcollection: Completed Quiz Attempts
+      match /quizAttempts/{attemptId} {
+        allow get: if isValidId(userId) && isValidId(attemptId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId)
+          && isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(attemptId)
+          && isVerifiedOwner(userId)
+          && isValidQuizAttempt(incoming(), userId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(attemptId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

@@ -47,6 +47,7 @@ import {
   TextbookAnalysisResult,
   TextbookChapter,
 } from '../data/boliGuruData';
+import {hashParentPin} from '../firebase';
 import teacherAvatarImg from '../assets/images/teacher_avatar.jpg';
 import storyBannerImg from '../assets/images/story_banner.jpg';
 
@@ -2313,6 +2314,7 @@ export function LearningProgressView({
 /* ==================== 6. PARENT MODE (Exact ProgressAndParentScreens.kt) ==================== */
 export function ParentModeView({
   profile,
+  parentPinHash,
   language,
   parentLanguage,
   board,
@@ -2323,9 +2325,11 @@ export function ParentModeView({
   onSpeak,
   onOpenEditDialog,
   onResetAllData,
+  onSignOut,
   onBack,
 }: {
   profile: StudentProfile;
+  parentPinHash: string;
   language: BoliLanguage;
   parentLanguage: BoliLanguage;
   board: EducationBoard;
@@ -2335,7 +2339,8 @@ export function ParentModeView({
   onOpenParentLanguagePicker: () => void;
   onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onOpenEditDialog: () => void;
-  onResetAllData: () => void;
+  onResetAllData: () => Promise<void>;
+  onSignOut: () => Promise<void>;
   onBack: () => void;
 }) {
   const [unlocked, setUnlocked] = useState(false);
@@ -2395,13 +2400,19 @@ export function ParentModeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unlocked, parentLanguage.code]);
 
-  const handleUnlock = () => {
-    if (pin.trim() === '1234') {
+  const handleUnlock = async () => {
+    const digits = pin.trim();
+    if (!/^\d{4}$/.test(digits)) {
+      setError('Please enter your 4-digit Parent Mode PIN.');
+      return;
+    }
+    const enteredHash = await hashParentPin(digits);
+    if (parentPinHash && enteredHash === parentPinHash) {
       setUnlocked(true);
       setError('');
       setPin('');
     } else {
-      setError('Incorrect PIN. Use demo PIN 1234 to unlock Parent Mode.');
+      setError('Incorrect PIN. Enter the 4-digit PIN you created during profile setup.');
     }
   };
 
@@ -2442,24 +2453,24 @@ export function ParentModeView({
               <span>Guardian PIN Lock</span>
             </div>
             <p className="text-xs leading-relaxed text-[var(--bg-muted)]">
-              Parent Mode keeps weekly progress reports, Class/Board edits, and privacy settings safe for guardians. (Demo PIN: <strong>1234</strong>)
+              Parent Mode keeps weekly progress reports, Class/Board edits, and privacy settings safe for guardians. Enter your 4-digit Parent Mode PIN to unlock.
             </p>
             <input
               type="password"
               inputMode="numeric"
               maxLength={4}
               value={pin}
-              onChange={(e) => setPin(e.target.value)}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') handleUnlock();
+                if (e.key === 'Enter') void handleUnlock();
               }}
-              placeholder="Enter 4-digit PIN (1234)"
+              placeholder="Enter 4-digit PIN"
               className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-4 py-3 text-center font-mono text-base font-bold tracking-[0.3em] text-[var(--bg-ink)]"
             />
             {error && <p className="text-xs font-bold text-[#C62828]">{error}</p>}
             <button
               type="button"
-              onClick={handleUnlock}
+              onClick={() => void handleUnlock()}
               className="min-h-[48px] rounded-2xl bg-[#00796B] px-4 text-sm font-extrabold text-white cursor-pointer"
             >
               Unlock Parent Mode
@@ -2564,7 +2575,7 @@ export function ParentModeView({
               {confirmReset ? (
                 <div className="flex flex-col gap-2 rounded-2xl border border-[#C62828]/35 bg-[#FFDAD6]/60 p-3">
                   <p className="text-xs font-bold text-[#8C1D18]">
-                    Reset student profile, stars, and saved offline lessons?
+                    Permanently delete this student profile, stars, and saved lessons from your account?
                   </p>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -2577,12 +2588,12 @@ export function ParentModeView({
                     <button
                       type="button"
                       onClick={() => {
-                        onResetAllData();
                         setConfirmReset(false);
+                        void onResetAllData();
                       }}
                       className="min-h-[40px] rounded-xl bg-[#C62828] text-xs font-extrabold text-white cursor-pointer"
                     >
-                      Confirm Reset
+                      Confirm Delete
                     </button>
                   </div>
                 </div>
@@ -2599,7 +2610,7 @@ export function ParentModeView({
                     type="button"
                     onClick={() => {
                       setUnlocked(false);
-                      onBack();
+                      void onSignOut();
                     }}
                     className="min-h-[46px] rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
                   >

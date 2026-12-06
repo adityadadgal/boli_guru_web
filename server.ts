@@ -43,15 +43,102 @@ function getTtsClient(): GoogleGenAI {
   });
 }
 
+function isPrepaymentDepletedError(err: unknown): boolean {
+  const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as {status?: unknown}).status) : 0;
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return status === 402 || msg.includes('"code":402') || lower.includes('prepayment credits');
+}
+
+function isRateLimitError(err: unknown): boolean {
+  if (isPrepaymentDepletedError(err)) return false;
+  const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as {status?: unknown}).status) : 0;
+  const msg = err instanceof Error ? err.message : String(err);
+  return status === 429 || msg.includes('"code":429') || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Resilient text/multimodal helper: retries transient 429s and falls back to gemini-3.1-flash-lite
+// if gemini-4-hydrogen hits its free-tier rate limit. Fails fast on 402 billing/credit errors.
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: unknown;
+    config?: Record<string, unknown>;
+  },
+) {
+  const baseConfig = params.config || {};
+  const attempts: Array<{model: string; config: Record<string, unknown>; delayBeforeMs: number}> = [
+    {
+      model: 'gemini-4-hydrogen',
+      config: {
+        ...baseConfig,
+        thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
+      },
+      delayBeforeMs: 0,
+    },
+    {
+      model: 'gemini-3.1-flash-lite',
+      config: {
+        ...baseConfig,
+        thinkingConfig: {thinkingLevel: ThinkingLevel.MINIMAL},
+      },
+      delayBeforeMs: 400,
+    },
+    {
+      model: 'gemini-3.1-flash-lite',
+      config: {
+        ...baseConfig,
+        thinkingConfig: {thinkingLevel: ThinkingLevel.MINIMAL},
+      },
+      delayBeforeMs: 1400,
+    },
+  ];
+
+  let lastErr: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await sleep(attempt.delayBeforeMs);
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents as never,
+        config: attempt.config as never,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (isPrepaymentDepletedError(err) || !isRateLimitError(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+const ttsAudioCache = new Map<string, string>();
+const MAX_TTS_CACHE_ENTRIES = 80;
+
 function mapErrorStatus(err: unknown): {status: number; message: string} {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('GEMINI_API_KEY is not configured')) {
     return {status: 503, message: msg};
   }
-  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+  if (isPrepaymentDepletedError(err)) {
+    return {
+      status: 402,
+      message:
+        'Your AI Studio prepayment credits are depleted. Add credits or manage billing at https://ai.studio/projects, or switch to another API key in Settings > Secrets.',
+    };
+  }
+  if (isRateLimitError(err)) {
     return {
       status: 429,
-      message: 'API rate limit reached. Please wait a moment and try again.',
+      message:
+        'Gemini API rate limit reached. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
     };
   }
   if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
@@ -136,12 +223,10 @@ STRICT ON-TOPIC & GRADE-BOUNDARY GUARDRAILS (NEVER WANDER OFF-TOPIC):
 
       parts.push({text: promptText});
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: {parts},
         config: {
           systemInstruction,
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
         },
       });
 
@@ -209,11 +294,9 @@ Return JSON matching the schema with:
 - quizQuestions (array of 3 simple oral comprehension questions in ${languageName}).`,
       });
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: {parts},
         config: {
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -296,8 +379,7 @@ Return JSON matching the schema with:
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: `You are Boli-Guru, a kind Class ${classLevel} primary school teacher.
 Lesson context: "${String(contextSummary).slice(0, 500)}"
 Question asked: "${String(question)}"
@@ -305,7 +387,6 @@ Child's spoken/typed answer: "${String(answer)}"
 Evaluate kindly for a young child (focus on concept understanding, not spelling). Reply strictly in simple ${languageName} (${languageNative}) without markdown.
 Return JSON: result ("Great Job!" / "Almost There!" / "Good Try!"), feedback (1 warm encouraging sentence), gentleExplanation (1-2 simple sentences reinforcing the right answer).`,
         config: {
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -351,12 +432,10 @@ Return JSON: result ("Great Job!" / "Almost There!" / "Good Try!"), feedback (1 
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: `Find accurate primary school educational study notes for Class ${classLevel} under ${boardName} about "${cleanTopic}".
 Write a concise, kid-friendly 2-3 sentence study summary in simple ${languageName} (${languageNative}) without markdown symbols.`,
         config: {
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
           tools: [{googleSearch: {}}],
         },
       });
@@ -399,13 +478,11 @@ Write a concise, kid-friendly 2-3 sentence study summary in simple ${languageNam
       } = req.body || {};
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: `List 5 authentic, well-known Class ${classLevel} primary school textbook chapters/poems/stories for ${boardName} (${boardAuthority}) suitable for a student learning in ${languageName} (${languageNative}).
 Include a mix of Poem, Story, Science (EVS), and Maths chapters.
 Write titles, summaries, and short 2-3 sentence teacher recitationText in ${languageName} (${languageNative}) (with English for English chapters). Avoid markdown formatting.`,
         config: {
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -499,11 +576,9 @@ Also provide detectedTopic ("${cleanTopic}"), contentType ("LESSON"), and storyO
 Write every field strictly in clear, natural ${languageName} (${languageNative}). Each question must have 4 distinct options and a valid correctIndex (0..3). Avoid markdown formatting.`,
       });
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: {parts},
         config: {
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -583,8 +658,7 @@ Write every field strictly in clear, natural ${languageName} (${languageNative})
           ? recentTopics.slice(0, 5).join(', ')
           : 'Stories, Poems, and Everyday Science';
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithFallback(ai, {
         contents: `Write a warm, practical weekly learning report for the parent of ${childName} (Class ${classLevel}, ${boardName}).
 Stats: ${sessionsCompleted} sessions completed, ${stars} stars earned. Recent topics: ${topicsLine}.
 Write strictly in clear, respectful ${parentLanguageName} (${parentLanguageNative}) without markdown symbols (so it sounds natural when read aloud as audio).
@@ -593,7 +667,6 @@ Return JSON with:
 - doingWellIn (1 concise phrase/sentence highlighting strengths)
 - waysToHelpAtHome (1-2 simple practical home tips for a parent).`,
         config: {
-          thinkingConfig: {thinkingLevel: ThinkingLevel.LOW},
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -631,6 +704,13 @@ Return JSON with:
         return;
       }
 
+      const cacheKey = `${String(languageName)}::${cleanText}`;
+      const cachedAudio = ttsAudioCache.get(cacheKey);
+      if (cachedAudio) {
+        res.json({audioBase64: cachedAudio, mimeType: 'audio/wav'});
+        return;
+      }
+
       const ttsAi = getTtsClient();
       const response = await ttsAi.models.generateContent({
         model: 'gemini-3.8-flash-lite-tts',
@@ -661,6 +741,12 @@ Return JSON with:
       if (!base64Audio) {
         throw new Error('No audio data returned by TTS model.');
       }
+
+      if (ttsAudioCache.size >= MAX_TTS_CACHE_ENTRIES) {
+        const firstKey = ttsAudioCache.keys().next().value;
+        if (firstKey) ttsAudioCache.delete(firstKey);
+      }
+      ttsAudioCache.set(cacheKey, base64Audio);
 
       res.json({audioBase64: base64Audio, mimeType: 'audio/wav'});
     } catch (err) {
