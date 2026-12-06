@@ -79,12 +79,13 @@
   body {
     margin: 0;
     min-height: 100vh;
-    background: linear-gradient(160deg, #f3e8d8 0%, #ede4d6 50%, #e5eef0 100%);
+    background-color: var(--bg-cream);
     color: var(--bg-ink);
+    overflow-x: hidden;
   }
 
   .dark body {
-    background: linear-gradient(160deg, #100e0c 0%, #171412 55%, #121c1b 100%);
+    background-color: var(--bg-cream);
   }
 
   h1, h2, h3, .font-display {

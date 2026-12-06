@@ -66,20 +66,20 @@ export function BoardPickerSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[82vh] w-full max-w-[460px] flex-col gap-3 rounded-t-[28px] bg-[var(--bg-cream)] px-4.5 pb-6 pt-3.5 shadow-2xl"
+        className="flex max-h-[84vh] w-full flex-col gap-3 rounded-t-[28px] bg-[var(--bg-cream)] px-4.5 pb-6 pt-3.5 shadow-2xl sm:max-w-2xl sm:rounded-[28px] sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bg-border)]" />
+        <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bg-border)] sm:hidden" />
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-display text-lg font-bold text-[#00796B]">
+            <h3 className="font-display text-lg font-bold text-[#00796B] sm:text-xl">
               Select School Education Board
             </h3>
-            <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
+            <p className="text-[11px] font-semibold text-[var(--bg-muted)] sm:text-xs">
               All 36 National, International, State &amp; UT Boards
             </p>
           </div>
@@ -104,22 +104,26 @@ export function BoardPickerSheet({
           />
         </div>
 
-        <div className="flex flex-col gap-2 overflow-y-auto pr-1">
+        <div className="flex flex-col gap-3 overflow-y-auto pr-1">
           {nationalBoards.length > 0 && (
-            <>
+            <div className="flex flex-col gap-2">
               <div className="px-1 pt-1 text-[11px] font-extrabold uppercase tracking-wider text-[#00796B]">
                 National &amp; International Boards
               </div>
-              {nationalBoards.map(renderBoardRow)}
-            </>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {nationalBoards.map(renderBoardRow)}
+              </div>
+            </div>
           )}
           {stateBoards.length > 0 && (
-            <>
-              <div className="px-1 pt-2 text-[11px] font-extrabold uppercase tracking-wider text-[#E65100]">
+            <div className="flex flex-col gap-2">
+              <div className="px-1 pt-1 text-[11px] font-extrabold uppercase tracking-wider text-[#E65100]">
                 Indian State &amp; UT Boards
               </div>
-              {stateBoards.map(renderBoardRow)}
-            </>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {stateBoards.map(renderBoardRow)}
+              </div>
+            </div>
           )}
           {filtered.length === 0 && (
             <p className="py-6 text-center text-xs font-semibold text-[var(--bg-muted)]">
@@ -161,18 +165,18 @@ export function LanguagePickerSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[82vh] w-full max-w-[460px] flex-col gap-3 rounded-t-[28px] bg-[var(--bg-cream)] px-4.5 pb-6 pt-3.5 shadow-2xl"
+        className="flex max-h-[84vh] w-full flex-col gap-3 rounded-t-[28px] bg-[var(--bg-cream)] px-4.5 pb-6 pt-3.5 shadow-2xl sm:max-w-2xl sm:rounded-[28px] sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bg-border)]" />
+        <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bg-border)] sm:hidden" />
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-display text-lg font-bold text-[#E65100]">{title}</h3>
-            <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
+            <h3 className="font-display text-lg font-bold text-[#E65100] sm:text-xl">{title}</h3>
+            <p className="text-[11px] font-semibold text-[var(--bg-muted)] sm:text-xs">
               22 Scheduled Indian Languages + English (23 Total)
             </p>
           </div>
@@ -197,7 +201,7 @@ export function LanguagePickerSheet({
           />
         </div>
 
-        <div className="flex flex-col gap-2 overflow-y-auto pr-1">
+        <div className="grid grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
           {filtered.map((l) => {
             const active = l.code === selectedCode;
             const badgeClass =
@@ -229,7 +233,7 @@ export function LanguagePickerSheet({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-extrabold text-[var(--bg-ink)]">
-                      {l.nativeName} • {l.englishName}
+                      {l.nativeName} · {l.englishName}
                     </span>
                     <span
                       className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${badgeClass}`}
@@ -238,8 +242,8 @@ export function LanguagePickerSheet({
                     </span>
                   </div>
                   <div className="mt-0.5 text-[11px] font-semibold text-[var(--bg-muted)]">
-                    UI ✓ • AI ✓ • Voice In {l.sttAvailable ? '✓' : '•'} • Voice Out{' '}
-                    {l.ttsAvailable ? '✓' : '•'}
+                    UI ✓ · AI ✓ · Voice In {l.sttAvailable ? '✓' : '·'} · Voice Out{' '}
+                    {l.ttsAvailable ? '✓' : '·'}
                   </div>
                   {l.testingStatus !== 'VERIFIED' && (
                     <div className="mt-0.5 line-clamp-1 text-[10.5px] text-[var(--bg-muted)]">
@@ -291,7 +295,7 @@ export function EditStudentDialog({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-[410px] flex-col gap-3 overflow-y-auto rounded-[28px] bg-[var(--bg-cream)] p-5 shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-[420px] flex-col gap-3 overflow-y-auto rounded-[28px] bg-[var(--bg-cream)] p-5 shadow-2xl sm:max-w-lg sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="font-display text-xl font-bold text-[#00796B]">Edit Student Data</h3>

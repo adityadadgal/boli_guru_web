@@ -4,7 +4,7 @@
  */
 
 import {onAuthStateChanged, type User} from 'firebase/auth';
-import {Loader2} from 'lucide-react';
+import {Filter, GraduationCap, Landmark, Loader2} from 'lucide-react';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import teacherAvatarImg from './assets/images/teacher_avatar.jpg';
 import {AuthScreen, GuardianSetupScreen} from './components/BoliAuthAndSetup';
@@ -25,8 +25,8 @@ import {
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {
   ALL_INDIAN_BOARDS,
-  DEFAULT_TEXTBOOK_CHAPTERS,
   findLanguageByCode,
+  getStarterChaptersForFilter,
   OfflineLessonRecord,
   QuizAttemptRecord,
   TextbookChapter,
@@ -56,7 +56,8 @@ function BoliGuruShell() {
 
   const [screen, setScreen] = useState<BoliScreen>('home');
   const [profile, setProfile] = useState<PersistedStudentProfile | null>(null);
-  const [chapters, setChapters] = useState<TextbookChapter[]>(DEFAULT_TEXTBOOK_CHAPTERS);
+  // Store discovered/downloaded chapters keyed by "boardCode::classLevel" so each Class & Board has isolated resources
+  const [chaptersByFilter, setChaptersByFilter] = useState<Record<string, TextbookChapter[]>>({});
   const [offlineLessons, setOfflineLessons] = useState<OfflineLessonRecord[]>([]);
   const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
 
@@ -65,6 +66,7 @@ function BoliGuruShell() {
   const [liveTopicHint, setLiveTopicHint] = useState<string>('');
   const [parentToast, setParentToast] = useState('');
   const toastTimerRef = useRef<number | null>(null);
+  const lastAutoWelcomedKeyRef = useRef<string>('');
 
   // Bottom sheets & dialogs
   const [boardSheetOpen, setBoardSheetOpen] = useState(false);
@@ -89,6 +91,18 @@ function BoliGuruShell() {
     [profile?.boardCode],
   );
 
+  const activeClassLevel = profile?.classLevel || 3;
+  const activeFilterKey = `${activeBoard.code}::${activeClassLevel}`;
+
+  // Chapters strictly scoped to the active Class + Education Board filter
+  const activeChapters = useMemo(() => {
+    const custom = chaptersByFilter[activeFilterKey];
+    if (custom && custom.length > 0) {
+      return custom;
+    }
+    return getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
+  }, [activeBoard, activeClassLevel, activeFilterKey, activeLanguage, chaptersByFilter]);
+
   const speechSettings = useMemo(
     () => ({
       languageCode: activeLanguage.bcp47,
@@ -111,8 +125,10 @@ function BoliGuruShell() {
         setProfile(null);
         setOfflineLessons([]);
         setQuizAttempts([]);
+        setChaptersByFilter({});
         setScreen('home');
         setProfileLoadError(null);
+        lastAutoWelcomedKeyRef.current = '';
       }
     });
     return unsubscribe;
@@ -172,22 +188,64 @@ function BoliGuruShell() {
     }, 3500);
   }, []);
 
+  const engineSpeak = engine.speak;
   const speakBoliGuru = useCallback(
-    (text: string, bcp47?: string, languageName?: string, onEnd?: () => void) => {
+    (
+      text: string,
+      bcp47?: string,
+      languageName?: string,
+      onEnd?: () => void,
+      opts?: {autoStart?: boolean},
+    ) => {
       const clean = text.trim();
       if (!clean) return;
       setLastSpokenText(clean);
-      engine.speak(clean, {
+      engineSpeak(clean, {
         languageCode: bcp47 || activeLanguage.bcp47,
         languageName: languageName || activeLanguage.englishName,
         rate: 0.94,
         pitch: 1.0,
         volume: 1.0,
+        autoStart: opts?.autoStart,
         onEnd,
       });
     },
-    [activeLanguage.bcp47, activeLanguage.englishName, engine],
+    [activeLanguage.bcp47, activeLanguage.englishName, engineSpeak],
   );
+
+  // Automatically speak the welcome message as soon as the Home screen loads (or language changes on Home)
+  const isSignedInWithProfile = authReady && Boolean(user) && !isLoadingProfile && Boolean(profile);
+  useEffect(() => {
+    if (!isSignedInWithProfile || !user?.uid || !profile || screen !== 'home') return;
+    const welcomeKey = `${user.uid}::${activeLanguage.code}`;
+    if (lastAutoWelcomedKeyRef.current === welcomeKey) return;
+
+    const timer = window.setTimeout(() => {
+      lastAutoWelcomedKeyRef.current = welcomeKey;
+      speakBoliGuru(
+        `${activeLanguage.greeting} ${activeLanguage.whatLearnedPrompt}`,
+        activeLanguage.bcp47,
+        activeLanguage.englishName,
+        undefined,
+        {autoStart: true},
+      );
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeLanguage.bcp47,
+    activeLanguage.code,
+    activeLanguage.englishName,
+    activeLanguage.greeting,
+    activeLanguage.whatLearnedPrompt,
+    isSignedInWithProfile,
+    profile,
+    screen,
+    speakBoliGuru,
+    user?.uid,
+  ]);
 
   const navigate = useCallback(
     (next: BoliScreen) => {
@@ -210,6 +268,7 @@ function BoliGuruShell() {
     setProfile(null);
     setOfflineLessons([]);
     setQuizAttempts([]);
+    setChaptersByFilter({});
     setScreen('home');
   }, [engine]);
 
@@ -228,6 +287,7 @@ function BoliGuruShell() {
       setProfile(created);
       setOfflineLessons([]);
       setQuizAttempts([]);
+      setChaptersByFilter({});
       setScreen('home');
     },
     [user?.uid],
@@ -322,19 +382,23 @@ function BoliGuruShell() {
     setProfile(null);
     setOfflineLessons([]);
     setQuizAttempts([]);
-    setChapters(DEFAULT_TEXTBOOK_CHAPTERS);
+    setChaptersByFilter({});
     setScreen('home');
   }, [engine, user?.uid]);
 
   const handleDiscoverChapters = useCallback(async () => {
     if (!profile) return;
+    const filterKey = `${activeBoard.code}::${profile.classLevel}`;
     const resp = await fetch('/api/textbook/discover', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         classLevel: profile.classLevel,
+        boardCode: activeBoard.code,
+        boardShort: activeBoard.shortName,
         boardName: activeBoard.fullName,
         boardAuthority: activeBoard.authority,
+        boardState: activeBoard.state,
         languageCode: activeLanguage.code,
         languageName: activeLanguage.englishName,
         languageNative: activeLanguage.nativeName,
@@ -344,24 +408,60 @@ function BoliGuruShell() {
     if (!resp.ok || !Array.isArray(data.chapters) || data.chapters.length === 0) {
       throw new Error(data.error || 'Could not load board textbooks.');
     }
-    setChapters((prev) => {
-      const downloadedPrev = prev.filter((c) => c.downloaded);
+    setChaptersByFilter((prev) => {
+      const currentList =
+        prev[filterKey] || getStarterChaptersForFilter(profile.classLevel, activeBoard, activeLanguage);
+      const downloadedPrev = currentList.filter(
+        (c) => c.downloaded && c.classLevel === profile.classLevel && c.boardCode === activeBoard.code,
+      );
       const existingTitles = new Set(downloadedPrev.map((c) => c.title.toLowerCase()));
-      const fresh = data.chapters!.filter((c) => !existingTitles.has(c.title.toLowerCase()));
-      return [...fresh, ...downloadedPrev];
+      const fresh = data.chapters!
+        .map((c) => ({
+          ...c,
+          classLevel: profile.classLevel,
+          boardCode: activeBoard.code,
+          boardShort: activeBoard.shortName,
+        }))
+        .filter((c) => !existingTitles.has(c.title.toLowerCase()));
+      return {
+        ...prev,
+        [filterKey]: [...fresh, ...downloadedPrev],
+      };
     });
-  }, [
-    activeBoard.authority,
-    activeBoard.fullName,
-    activeLanguage.code,
-    activeLanguage.englishName,
-    activeLanguage.nativeName,
-    profile,
-  ]);
+  }, [activeBoard, activeLanguage, profile]);
+
+  const handleToggleChapterDownload = useCallback(
+    (id: string) => {
+      setChaptersByFilter((prev) => {
+        const list =
+          prev[activeFilterKey] ||
+          getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
+        return {
+          ...prev,
+          [activeFilterKey]: list.map((c) =>
+            c.id === id ? {...c, downloaded: !c.downloaded} : c,
+          ),
+        };
+      });
+    },
+    [activeBoard, activeClassLevel, activeFilterKey, activeLanguage],
+  );
+
+  const handleDownloadAllChapters = useCallback(() => {
+    setChaptersByFilter((prev) => {
+      const list =
+        prev[activeFilterKey] ||
+        getStarterChaptersForFilter(activeClassLevel, activeBoard, activeLanguage);
+      return {
+        ...prev,
+        [activeFilterKey]: list.map((c) => ({...c, downloaded: true})),
+      };
+    });
+  }, [activeBoard, activeClassLevel, activeFilterKey, activeLanguage]);
 
   const downloadedCount = useMemo(
-    () => chapters.filter((c) => c.downloaded).length,
-    [chapters],
+    () => activeChapters.filter((c) => c.downloaded).length,
+    [activeChapters],
   );
 
   const recentTopics = useMemo(
@@ -372,9 +472,126 @@ function BoliGuruShell() {
     [offlineLessons, quizAttempts],
   );
 
+  const navItems: Array<{id: BoliScreen; label: string}> = [
+    {id: 'home', label: 'Home'},
+    {id: 'live', label: 'Talk Live'},
+    {id: 'textbook', label: 'Textbook Photo'},
+    {id: 'textbooks', label: 'My Textbooks'},
+    {id: 'quiz', label: 'Quiz'},
+    {id: 'progress', label: 'Progress'},
+  ];
+
   return (
-    <div className="flex min-h-screen w-full items-start justify-center sm:px-3 sm:py-4">
-      <main className="relative flex min-h-screen w-full max-w-[460px] flex-col overflow-hidden bg-[var(--bg-cream)] sm:min-h-[calc(100vh-32px)] sm:rounded-[34px] sm:border sm:border-[var(--bg-border)] sm:shadow-[0_24px_60px_rgba(74,25,0,0.14),0_4px_16px_rgba(0,0,0,0.06)]">
+    <div className="flex min-h-screen w-full flex-col bg-[var(--bg-cream)] text-[var(--bg-ink)]">
+      {/* Responsive Top Website Navigation Bar (visible on tablet/desktop once signed in with profile) */}
+      {isSignedInWithProfile && profile && (
+        <header className="sticky top-0 z-30 border-b border-[var(--bg-border)] bg-[var(--bg-surface)]/95 backdrop-blur-sm">
+          {/* Desktop / Tablet Primary Nav Row */}
+          <div className="mx-auto hidden h-16 w-full max-w-6xl items-center justify-between gap-6 px-6 md:flex lg:px-8">
+            <button
+              type="button"
+              onClick={() => navigate('home')}
+              className="flex shrink-0 items-center gap-2.5 text-left cursor-pointer"
+            >
+              <img
+                src={teacherAvatarImg}
+                alt="Boli-Guru"
+                referrerPolicy="no-referrer"
+                className="h-9 w-9 rounded-full border-2 border-[#FFE5CC] object-cover"
+              />
+              <span className="font-display text-xl font-extrabold tracking-tight text-[#E65100] whitespace-nowrap">
+                Boli-Guru
+              </span>
+            </button>
+
+            <nav aria-label="Primary navigation" className="flex items-center gap-1 lg:gap-2">
+              {navItems.map((item) => {
+                const active = screen === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigate(item.id)}
+                    className={`rounded-xl px-3 py-2 text-sm font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--bg-marigold-container)] text-[#E65100]'
+                        : 'text-[var(--bg-muted)] hover:bg-[var(--bg-surface-variant)] hover:text-[var(--bg-ink)]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="flex shrink-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setLangSheetOpen(true)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E65100]/30 bg-[var(--bg-cream)] px-3 py-1.5 text-xs font-extrabold text-[var(--bg-ink)] whitespace-nowrap shrink-0 transition-colors hover:bg-[var(--bg-marigold-container)]/60 cursor-pointer"
+              >
+                <span>{activeLanguage.nativeName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('parent')}
+                className={`inline-flex min-h-[40px] items-center rounded-xl px-3.5 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  screen === 'parent'
+                    ? 'bg-[#00796B] text-white'
+                    : 'border border-[#00796B]/35 bg-[var(--bg-peacock-container)]/65 text-[#00796B] hover:bg-[var(--bg-peacock-container)]'
+                }`}
+              >
+                Parent Mode
+              </button>
+            </div>
+          </div>
+
+          {/* Persistent Always-On Class & Board Curriculum Filter Bar (Desktop, Tablet & Phone) */}
+          <div className="border-t border-[var(--bg-border)]/70 bg-[var(--bg-cream)]/95">
+            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-8">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#00796B] sm:text-xs">
+                <Filter className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">Active Curriculum Filter</span>
+              </div>
+
+              <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+                {/* Always-On Class Filter (Class 1–5) */}
+                <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E65100]/35 bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-extrabold text-[var(--bg-ink)]">
+                  <GraduationCap className="h-3.5 w-3.5 shrink-0 text-[#E65100]" aria-hidden="true" />
+                  <span className="sr-only">Filter by Class</span>
+                  <select
+                    aria-label="Active Class Filter"
+                    value={profile.classLevel}
+                    onChange={(e) =>
+                      void handleUpdateSettings({classLevel: Number(e.target.value)})
+                    }
+                    className="bg-transparent pr-1 font-extrabold text-[var(--bg-ink)] outline-none cursor-pointer"
+                  >
+                    {[1, 2, 3, 4, 5].map((cls) => (
+                      <option key={cls} value={cls}>
+                        Class {cls}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {/* Always-On Education Board Filter (All 36 Boards) */}
+                <button
+                  type="button"
+                  onClick={() => setBoardSheetOpen(true)}
+                  title={`Active Board Filter: ${activeBoard.fullName} (${activeBoard.authority})`}
+                  className="inline-flex max-w-[240px] items-center gap-1.5 rounded-xl border border-[#00796B]/35 bg-[var(--bg-peacock-container)]/70 px-3 py-1.5 text-xs font-extrabold text-[#00796B] transition-colors hover:bg-[var(--bg-peacock-container)] sm:max-w-[340px] cursor-pointer"
+                >
+                  <Landmark className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{activeBoard.shortName}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </header>
+      )}
+
+      <main className="relative flex flex-1 w-full flex-col">
         {/* Step 1: Unauthenticated -> Sign in with Google */}
         {(!authReady || !user) && (
           <AuthScreen
@@ -387,7 +604,7 @@ function BoliGuruShell() {
 
         {/* Step 2: Authenticated & checking Firestore profile */}
         {authReady && user && isLoadingProfile && (
-          <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-16 text-center">
             <div className="h-24 w-24 overflow-hidden rounded-full border-4 border-[#FFE5CC] bg-[#FFE5CC] shadow-sm">
               <img
                 src={teacherAvatarImg}
@@ -405,7 +622,7 @@ function BoliGuruShell() {
 
         {/* Step 2b: Profile load error recovery */}
         {authReady && user && !isLoadingProfile && profileLoadError && !profile && (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <div className="mx-auto flex flex-1 max-w-md flex-col items-center justify-center gap-3 px-6 py-16 text-center">
             <h2 className="font-display text-lg font-bold text-[#8C1D18]">
               Could not load student profile
             </h2>
@@ -441,7 +658,7 @@ function BoliGuruShell() {
         )}
 
         {/* Step 4: Authenticated with real student profile -> Boli-Guru Home & Screens */}
-        {authReady && user && !isLoadingProfile && profile && (
+        {isSignedInWithProfile && profile && (
           <>
             {screen === 'home' && (
               <BoliHomeScreen
@@ -485,14 +702,17 @@ function BoliGuruShell() {
                 audioLevels={engine.audioLevels}
                 onClearRecognitionError={engine.clearRecognitionError}
                 onOpenLanguagePicker={() => setLangSheetOpen(true)}
+                onOpenBoardPicker={() => setBoardSheetOpen(true)}
+                onChangeClassLevel={(cls) => void handleUpdateSettings({classLevel: cls})}
                 onSwitchLanguage={(langCode) => void handleUpdateSettings({languageCode: langCode})}
                 onSpeak={speakBoliGuru}
                 onStopSpeaking={engine.stopSpeaking}
-                onStartListening={(onFinal) =>
+                onStartListening={(onFinal, opts) =>
                   engine.startListening({
                     languageCode: activeLanguage.bcp47,
                     languageName: activeLanguage.englishName,
                     continuous: false,
+                    silentOnNoSpeech: opts?.silentOnNoSpeech,
                     onFinalResult: onFinal,
                   })
                 }
@@ -533,20 +753,14 @@ function BoliGuruShell() {
                 profile={profile}
                 language={activeLanguage}
                 board={activeBoard}
-                chapters={chapters}
+                chapters={activeChapters}
                 isListening={engine.isListening}
                 isTranscribing={engine.isTranscribing}
                 sttSupported={engine.sttSupported}
                 recognitionError={engine.recognitionError}
                 onClearRecognitionError={engine.clearRecognitionError}
-                onToggleDownload={(id) =>
-                  setChapters((prev) =>
-                    prev.map((c) => (c.id === id ? {...c, downloaded: !c.downloaded} : c)),
-                  )
-                }
-                onDownloadAll={() =>
-                  setChapters((prev) => prev.map((c) => ({...c, downloaded: true})))
-                }
+                onToggleDownload={handleToggleChapterDownload}
+                onDownloadAll={handleDownloadAllChapters}
                 onDiscoverChapters={handleDiscoverChapters}
                 onSpeakChapter={(ch) => {
                   const langObj = findLanguageByCode(ch.languageCode);

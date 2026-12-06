@@ -8,7 +8,10 @@ import {
   CloudDownload,
   Download,
   ExternalLink,
+  Filter,
   Flame,
+  GraduationCap,
+  Landmark,
   Languages,
   Loader2,
   Lock,
@@ -27,18 +30,18 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import {ChangeEvent, useEffect, useRef, useState} from 'react';
+import {ChangeEvent, useEffect, useMemo, useRef, useState} from 'react';
 import {
   BoliLanguage,
   cannotExplainDetected,
   detectLanguageSwitchRequest,
   EducationBoard,
   findLanguageByCode,
+  getLiveTopicStartersForClass,
+  getQuizSubjectsForContext,
   howToReciteHeading,
   LIVE_QUICK_NUDGES,
-  LIVE_TOPIC_STARTERS,
   OfflineLessonRecord,
-  QUIZ_SUBJECTS,
   QuizAttemptRecord,
   QuizDifficulty,
   QuizQuestion,
@@ -63,26 +66,28 @@ function SubScreenHeader({
   rightSlot?: React.ReactNode;
 }) {
   return (
-    <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[var(--bg-cream)] px-3.5 pb-2.5 pt-3.5">
-      <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back to Home"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--bg-ink)] transition-colors hover:bg-black/5 cursor-pointer"
-        >
-          <ArrowLeft className="h-5 w-5" aria-hidden="true" />
-        </button>
-        <div className="min-w-0">
-          <h2 className="truncate font-display text-xl font-bold leading-tight text-[var(--bg-ink)]">
-            {title}
-          </h2>
-          {subtitle && (
-            <p className="truncate text-[11px] font-bold text-[#00796B]">{subtitle}</p>
-          )}
+    <header className="border-b border-[var(--bg-border)]/70 bg-[var(--bg-cream)]/95 md:border-b-0 md:bg-transparent">
+      <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 md:pb-2 md:pt-6 lg:px-8">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to Home"
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[var(--bg-ink)] transition-colors hover:bg-black/5 cursor-pointer"
+          >
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <div className="min-w-0">
+            <h2 className="truncate font-display text-xl font-bold leading-tight text-[var(--bg-ink)] sm:text-2xl">
+              {title}
+            </h2>
+            {subtitle && (
+              <p className="truncate text-xs font-bold text-[#00796B]">{subtitle}</p>
+            )}
+          </div>
         </div>
+        {rightSlot}
       </div>
-      {rightSlot}
     </header>
   );
 }
@@ -137,6 +142,8 @@ export function LiveVoiceView({
   audioLevels,
   onClearRecognitionError,
   onOpenLanguagePicker,
+  onOpenBoardPicker,
+  onChangeClassLevel,
   onSwitchLanguage,
   onSpeak,
   onStopSpeaking,
@@ -159,10 +166,21 @@ export function LiveVoiceView({
   audioLevels: number[];
   onClearRecognitionError: () => void;
   onOpenLanguagePicker: () => void;
+  onOpenBoardPicker: () => void;
+  onChangeClassLevel: (cls: number) => void;
   onSwitchLanguage: (langCode: string) => void;
-  onSpeak: (text: string, bcp47?: string, languageName?: string, onEnd?: () => void) => void;
+  onSpeak: (
+    text: string,
+    bcp47?: string,
+    languageName?: string,
+    onEnd?: () => void,
+    opts?: {autoStart?: boolean},
+  ) => void;
   onStopSpeaking: () => void;
-  onStartListening: (onFinal: (spoken: string) => void) => void;
+  onStartListening: (
+    onFinal: (spoken: string) => void,
+    opts?: {silentOnNoSpeech?: boolean},
+  ) => void;
   onStopListening: () => void;
   onCompleteSession: (title: string, spokenText: string, storyText?: string) => void;
   onBack: () => void;
@@ -180,16 +198,25 @@ export function LiveVoiceView({
   const [apiError, setApiError] = useState<string | null>(null);
   const [promptBookPhoto, setPromptBookPhoto] = useState(false);
   const [langSwitchedNotice, setLangSwitchedNotice] = useState<string | null>(null);
+  const [filterSwitchedNotice, setFilterSwitchedNotice] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const topicHandledRef = useRef<string>('');
   const hasAutoStartedRef = useRef(false);
+  const prevFilterKeyRef = useRef(`${profile.classLevel}::${board.code}`);
+  const nextTurnTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const isLiveActiveRef = useRef(true);
+  const isSendingRef = useRef(false);
   const startListeningRef = useRef(onStartListening);
   const sendMessageRef = useRef<
     (rawText: string, photoOpts?: {base64: string; mimeType: string; previewUrl: string}) => Promise<void>
   >(async () => {});
+
+  const classTopicStarters = useMemo(
+    () => getLiveTopicStartersForClass(profile.classLevel, board),
+    [board, profile.classLevel],
+  );
 
   useEffect(() => {
     isLiveActiveRef.current = isLiveActive;
@@ -199,16 +226,40 @@ export function LiveVoiceView({
     startListeningRef.current = onStartListening;
   }, [onStartListening]);
 
+  // Properly handle React StrictMode mount/unmount cycles without leaving stale refs or dangling timers
   useEffect(() => {
     isMountedRef.current = true;
+    isLiveActiveRef.current = isLiveActive;
     return () => {
       isMountedRef.current = false;
       isLiveActiveRef.current = false;
+      hasAutoStartedRef.current = false;
+      if (nextTurnTimerRef.current !== null) {
+        window.clearTimeout(nextTurnTimerRef.current);
+        nextTurnTimerRef.current = null;
+      }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync intro message if profile/language changed before conversation started
+  // Keep conversation cleanly aligned whenever the Class or Board filter changes
   useEffect(() => {
+    const nextKey = `${profile.classLevel}::${board.code}`;
+    if (prevFilterKeyRef.current !== nextKey) {
+      prevFilterKeyRef.current = nextKey;
+      setFilterSwitchedNotice(
+        `Filter updated: Class ${profile.classLevel} • ${board.shortName} (${board.authority})`,
+      );
+      setMessages([
+        {
+          id: 'intro-1',
+          role: 'teacher',
+          text: language.liveIntro(profile.childName, profile.classLevel, board.shortName),
+        },
+      ]);
+      return;
+    }
+
     setMessages((prev) => {
       if (prev.length === 1 && prev[0].id === 'intro-1') {
         return [
@@ -221,7 +272,7 @@ export function LiveVoiceView({
       }
       return prev;
     });
-  }, [board.shortName, language, profile.childName, profile.classLevel]);
+  }, [board.authority, board.code, board.shortName, language, profile.childName, profile.classLevel]);
 
   useEffect(() => {
     listRef.current?.scrollTo({top: listRef.current.scrollHeight, behavior: 'smooth'});
@@ -229,12 +280,19 @@ export function LiveVoiceView({
 
   const beginNextListeningTurn = () => {
     if (!isMountedRef.current || !isLiveActiveRef.current || !sttSupported) return;
-    window.setTimeout(() => {
+    if (nextTurnTimerRef.current !== null) {
+      window.clearTimeout(nextTurnTimerRef.current);
+    }
+    nextTurnTimerRef.current = window.setTimeout(() => {
+      nextTurnTimerRef.current = null;
       if (!isMountedRef.current || !isLiveActiveRef.current) return;
-      startListeningRef.current((spoken) => {
-        void sendMessageRef.current(spoken);
-      });
-    }, 280);
+      startListeningRef.current(
+        (spoken) => {
+          void sendMessageRef.current(spoken);
+        },
+        {silentOnNoSpeech: true},
+      );
+    }, 320);
   };
 
   const sendMessage = async (
@@ -242,12 +300,19 @@ export function LiveVoiceView({
     photoOpts?: {base64: string; mimeType: string; previewUrl: string},
   ) => {
     const clean = rawText.trim();
-    if ((!clean && !photoOpts) || isThinking) return;
+    if ((!clean && !photoOpts) || isSendingRef.current || isThinking) return;
+    isSendingRef.current = true;
+
+    if (nextTurnTimerRef.current !== null) {
+      window.clearTimeout(nextTurnTimerRef.current);
+      nextTurnTimerRef.current = null;
+    }
 
     onStopSpeaking();
     onStopListening();
     setApiError(null);
     setLangSwitchedNotice(null);
+    setFilterSwitchedNotice(null);
     onClearRecognitionError();
 
     // Voice-triggered language switching (exact LanguageRegistry.kt behavior)
@@ -286,7 +351,11 @@ export function LiveVoiceView({
           mimeType: photoOpts?.mimeType || 'image/jpeg',
           childName: profile.childName,
           classLevel: profile.classLevel,
+          boardCode: board.code,
+          boardShort: board.shortName,
           boardName: board.fullName,
+          boardAuthority: board.authority,
+          boardState: board.state,
           languageName: activeLang.englishName,
           languageNative: activeLang.nativeName,
         }),
@@ -310,6 +379,7 @@ export function LiveVoiceView({
         setApiError(err instanceof Error ? err.message : 'Unable to get teacher reply.');
       }
     } finally {
+      isSendingRef.current = false;
       if (isMountedRef.current) {
         setIsThinking(false);
       }
@@ -318,7 +388,7 @@ export function LiveVoiceView({
 
   sendMessageRef.current = sendMessage;
 
-  // Auto-start Live Voice Assistant immediately on screen open (matches Android LiveVoiceScreen.kt)
+  // Auto-start Live Voice Assistant smoothly on screen open without false autoplay/mic alerts
   useEffect(() => {
     const hint = (initialTopicHint || '').trim();
     if (hint) {
@@ -333,13 +403,24 @@ export function LiveVoiceView({
     if (hasAutoStartedRef.current) return;
     hasAutoStartedRef.current = true;
     const introText = language.liveIntro(profile.childName, profile.classLevel, board.shortName);
-    onSpeak(introText, language.bcp47, language.englishName, () => {
-      beginNextListeningTurn();
-    });
+    onSpeak(
+      introText,
+      language.bcp47,
+      language.englishName,
+      () => {
+        beginNextListeningTurn();
+      },
+      {autoStart: true},
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialTopicHint]);
 
   const handleToggleLiveAssistant = () => {
+    if (nextTurnTimerRef.current !== null) {
+      window.clearTimeout(nextTurnTimerRef.current);
+      nextTurnTimerRef.current = null;
+    }
+
     const isBusyNow =
       isLiveActive && (isListening || isSpeaking || isLoadingSpeech || isThinking || isTranscribing);
 
@@ -351,16 +432,19 @@ export function LiveVoiceView({
       return;
     }
 
-    // Resume / wake up live listening turn immediately
+    // Explicit user gesture: unlock mic and start listening immediately
     isLiveActiveRef.current = true;
     setIsLiveActive(true);
     setApiError(null);
     onClearRecognitionError();
     onStopSpeaking();
     if (sttSupported) {
-      startListeningRef.current((spoken) => {
-        void sendMessageRef.current(spoken);
-      });
+      startListeningRef.current(
+        (spoken) => {
+          void sendMessageRef.current(spoken);
+        },
+        {silentOnNoSpeech: false},
+      );
     }
   };
 
@@ -408,7 +492,7 @@ export function LiveVoiceView({
     <div className="flex flex-1 flex-col">
       <SubScreenHeader
         title="Talk Live with Boli-Guru"
-        subtitle={liveStatusText}
+        subtitle={`${liveStatusText} • Class ${profile.classLevel} (${board.shortName})`}
         onBack={onBack}
         rightSlot={
           <button
@@ -422,171 +506,113 @@ export function LiveVoiceView({
         }
       />
 
-      <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-[18px] pb-6 pt-1">
-        {/* Friendly Teacher Card — simple & warm without board/class jargon */}
-        <div className="flex items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5">
-          <div
-            className={`h-15 w-15 shrink-0 overflow-hidden rounded-full border-[3px] ${
-              isListening
-                ? 'border-[#00796B] ring-4 ring-[#00796B]/20'
-                : 'border-[#FFE5CC]'
-            } ${isSpeaking ? 'boli-speaking-ring' : ''}`}
-          >
-            <img
-              src={teacherAvatarImg}
-              alt="Boli-Guru Teacher"
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-            />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 className="font-display text-base font-bold text-[#E65100]">
-              Boli-Guru Teacher
-            </h3>
-            <p className="truncate text-xs font-semibold text-[#00796B]">{liveStatusText}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onSpeak(lastTeacherMsg, language.bcp47, language.englishName, () => {
-                beginNextListeningTurn();
-              })
-            }
-            aria-label="Replay teacher voice"
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[#E65100] hover:bg-[#FFE5CC]/50 cursor-pointer"
-          >
-            {isLoadingSpeech ? (
-              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Volume2 className="h-5 w-5" aria-hidden="true" />
-            )}
-          </button>
-        </div>
-
-        {language.testingStatus !== 'VERIFIED' && (
-          <div className="rounded-2xl border border-amber-500/30 bg-[var(--bg-turmeric-container)] px-3.5 py-2 text-[11px] font-semibold text-[var(--bg-on-turmeric-container)]">
-            {language.limitationNoticeNative}
-          </div>
-        )}
-
-        {langSwitchedNotice && (
-          <div className="flex items-center gap-2 rounded-2xl border border-[#2E7D32]/30 bg-[var(--bg-banyan-container)] px-3.5 py-2 text-xs font-bold text-[var(--bg-on-banyan-container)]">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32]" aria-hidden="true" />
-            <span>{langSwitchedNotice}</span>
-          </div>
-        )}
-
-        {/* Conversation Bubbles */}
-        <div
-          ref={listRef}
-          className="flex min-h-[195px] max-h-[290px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-cream)] p-3"
-        >
-          {messages.map((m) => (
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-4 px-4 pb-8 pt-2 sm:px-6 lg:grid-cols-12 lg:items-start lg:gap-6 lg:px-8">
+        {/* Left Column on Desktop: Teacher Presence + Active Class/Board Filter + Live Mic + Quick Starters */}
+        <div className="flex flex-col gap-3.5 lg:col-span-4 lg:sticky lg:top-28">
+          {/* Friendly Teacher Card */}
+          <div className="flex items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5 sm:p-4">
             <div
-              key={m.id}
-              className={`max-w-[88%] rounded-[18px] px-3.5 py-2.5 text-sm leading-relaxed ${
-                m.role === 'teacher'
-                  ? 'self-start border border-[var(--bg-border)] bg-[var(--bg-surface)] text-[var(--bg-ink)]'
-                  : 'self-end bg-[#E65100] text-white'
-              }`}
+              className={`h-15 w-15 shrink-0 overflow-hidden rounded-full border-[3px] ${
+                isListening
+                  ? 'border-[#00796B] ring-4 ring-[#00796B]/20'
+                  : 'border-[#FFE5CC]'
+              } ${isSpeaking ? 'boli-speaking-ring' : ''}`}
             >
-              {m.photoPreview && (
-                <img
-                  src={m.photoPreview}
-                  alt="Shared textbook page"
-                  className="mb-2 max-h-28 w-full rounded-xl object-cover"
-                />
-              )}
-              <div>{m.text}</div>
-            </div>
-          ))}
-          {interimTranscript && (
-            <div className="self-end rounded-[18px] bg-[#E65100]/75 px-3.5 py-2 text-xs italic text-white">
-              {interimTranscript}...
-            </div>
-          )}
-          {isTranscribing && (
-            <div className="inline-flex items-center gap-2 self-end rounded-[18px] bg-[#00796B] px-3.5 py-2 text-xs font-bold text-white">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <span>Understanding your voice...</span>
-            </div>
-          )}
-          {isThinking && (
-            <div className="inline-flex items-center gap-2 self-start rounded-[18px] border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs font-bold text-[#E65100]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <span>Boli-Guru is replying...</span>
-            </div>
-          )}
-        </div>
-
-        {/* Inline Book Photo Prompt */}
-        {promptBookPhoto && (
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E65100]/35 bg-[var(--bg-marigold-container)] px-3.5 py-2.5">
-            <div className="text-xs font-bold text-[var(--bg-on-marigold-container)]">
-              Can&apos;t remember? Show a photo of your book page right here!
-            </div>
-            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#E65100] px-3 py-1.5 text-xs font-extrabold text-white">
-              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Show Book</span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleInlinePhoto}
-                className="hidden"
+              <img
+                src={teacherAvatarImg}
+                alt="Boli-Guru Teacher"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
               />
-            </label>
-          </div>
-        )}
-
-        {/* Topic Starters (before chat) OR Live Quick Nudges (during chat) */}
-        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-          {(hasStartedChat ? LIVE_QUICK_NUDGES : LIVE_TOPIC_STARTERS).map((chip) => (
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="font-display text-base font-bold text-[#E65100] sm:text-lg">
+                Boli-Guru Teacher
+              </h3>
+              <p className="truncate text-xs font-semibold text-[#00796B]">{liveStatusText}</p>
+            </div>
             <button
-              key={chip}
               type="button"
-              disabled={isThinking}
-              onClick={() => void sendMessage(chip)}
-              className="shrink-0 rounded-full border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold text-[var(--bg-ink)] transition-colors hover:border-[#00796B] hover:bg-[var(--bg-peacock-container)] disabled:opacity-50 cursor-pointer"
+              onClick={() =>
+                onSpeak(lastTeacherMsg, language.bcp47, language.englishName, () => {
+                  beginNextListeningTurn();
+                })
+              }
+              aria-label="Replay teacher voice"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[#E65100] hover:bg-[#FFE5CC]/50 cursor-pointer"
             >
-              {chip}
+              {isLoadingSpeech ? (
+                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-5 w-5" aria-hidden="true" />
+              )}
             </button>
-          ))}
-        </div>
-
-        {recognitionError && (
-          <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
-        )}
-        {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
-
-        {/* Live Acoustic Waveform when listening */}
-        {isListening && (
-          <div
-            aria-label="Microphone listening"
-            className="flex h-11 items-end justify-center gap-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)] px-4 py-2"
-          >
-            {audioLevels.slice(0, 16).map((lv, idx) => (
-              <div
-                key={idx}
-                className="w-1.5 rounded-full bg-[#00796B] transition-transform duration-100"
-                style={{
-                  height: '100%',
-                  transform: `scaleY(${Math.max(0.18, lv)})`,
-                  transformOrigin: 'bottom',
-                }}
-              />
-            ))}
           </div>
-        )}
 
-        {/* Hands-Free Live Assistant Circular Control (matches Android LiveVoiceScreen.kt) */}
-        <div className="flex flex-col items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] px-4 py-4">
-          <div className="flex flex-col items-center gap-1.5">
+          {/* Always-On Conversation Curriculum Filter Card (Class + Board) */}
+          <div className="flex flex-col gap-2.5 rounded-[22px] border border-[#00796B]/25 bg-[var(--bg-peacock-container)]/50 p-3.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wider text-[#00796B]">
+              <span className="inline-flex items-center gap-1.5">
+                <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+                Live Conversation Filter
+              </span>
+              <span className="text-[10.5px] normal-case text-[#00796B]/85">{board.authority}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E65100]/35 bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-extrabold text-[var(--bg-ink)]">
+                <GraduationCap className="h-3.5 w-3.5 text-[#E65100]" aria-hidden="true" />
+                <select
+                  aria-label="Live tutor class filter"
+                  value={profile.classLevel}
+                  onChange={(e) => onChangeClassLevel(Number(e.target.value))}
+                  className="bg-transparent font-extrabold text-[var(--bg-ink)] outline-none cursor-pointer"
+                >
+                  {[1, 2, 3, 4, 5].map((cls) => (
+                    <option key={cls} value={cls}>
+                      Class {cls}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={onOpenBoardPicker}
+                className="inline-flex min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-[#00796B]/35 bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-extrabold text-[#00796B] transition-colors hover:bg-[var(--bg-peacock-container)] cursor-pointer"
+              >
+                <Landmark className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{board.shortName}</span>
+              </button>
+            </div>
+          </div>
+
+          {filterSwitchedNotice && (
+            <div className="flex items-center gap-2 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)] px-3.5 py-2 text-xs font-bold text-[var(--bg-on-peacock-container)]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#00796B]" aria-hidden="true" />
+              <span>{filterSwitchedNotice}</span>
+            </div>
+          )}
+
+          {language.testingStatus !== 'VERIFIED' && (
+            <div className="rounded-2xl border border-amber-500/30 bg-[var(--bg-turmeric-container)] px-3.5 py-2 text-[11px] font-semibold text-[var(--bg-on-turmeric-container)]">
+              {language.limitationNoticeNative}
+            </div>
+          )}
+
+          {langSwitchedNotice && (
+            <div className="flex items-center gap-2 rounded-2xl border border-[#2E7D32]/30 bg-[var(--bg-banyan-container)] px-3.5 py-2 text-xs font-bold text-[var(--bg-on-banyan-container)]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32]" aria-hidden="true" />
+              <span>{langSwitchedNotice}</span>
+            </div>
+          )}
+
+          {/* Hands-Free Live Assistant Circular Control (shown in left panel on lg+) */}
+          <div className="hidden flex-col items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] px-5 py-6 lg:flex">
             <button
               type="button"
               disabled={!sttSupported && !isActivelyRunning}
               onClick={handleToggleLiveAssistant}
               aria-label={isActivelyRunning ? 'Pause Live Assistant' : 'Start Live Assistant'}
-              className={`grid h-[78px] w-[78px] place-items-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50 cursor-pointer ${
+              className={`grid h-22 w-22 place-items-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50 cursor-pointer ${
                 isActivelyRunning
                   ? 'bg-gradient-to-br from-[#D32F2F] to-[#B71C1C] ring-8 ring-[#D32F2F]/15'
                   : 'bg-gradient-to-br from-[#00897B] to-[#00695C] ring-8 ring-[#00796B]/15'
@@ -602,50 +628,223 @@ export function LiveVoiceView({
               {isActivelyRunning
                 ? 'Tap red button anytime to pause'
                 : sttSupported
-                  ? 'Tap mic to resume Live Assistant'
-                  : 'Voice mic unavailable — type below'}
+                  ? 'Tap mic to speak with Boli-Guru'
+                  : 'Voice mic unavailable — type in the chat'}
             </p>
+            {isListening && (
+              <div
+                aria-label="Microphone listening"
+                className="flex h-11 w-full items-end justify-center gap-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)] px-4 py-2"
+              >
+                {audioLevels.slice(0, 16).map((lv, idx) => (
+                  <div
+                    key={idx}
+                    className="w-1.5 rounded-full bg-[#00796B] transition-transform duration-100"
+                    style={{
+                      height: '100%',
+                      transform: `scaleY(${Math.max(0.18, lv)})`,
+                      transformOrigin: 'bottom',
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Optional compact text + book photo row */}
-          <div className="flex w-full items-center gap-2 pt-1">
-            <input
-              type="text"
-              value={input}
-              disabled={isThinking}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void sendMessage(input);
-              }}
-              placeholder="Or type your answer here..."
-              className="flex-1 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-2.5 text-sm text-[var(--bg-ink)] placeholder:text-[var(--bg-muted)] disabled:opacity-60"
-            />
-            <label
-              title="Show textbook page photo"
-              className="grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-2xl border border-[#E65100]/35 bg-[var(--bg-marigold-container)] text-[#E65100]"
-            >
-              <Camera className="h-4 w-4" aria-hidden="true" />
-              <input
-                type="file"
-                accept="image/*"
+          {/* Topic Starters / Quick Nudges on Desktop */}
+          <div className="hidden flex-col gap-2 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4 lg:flex">
+            <div className="text-xs font-extrabold text-[var(--bg-muted)]">
+              {hasStartedChat ? 'Quick Replies' : `Class ${profile.classLevel} Starters`}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(hasStartedChat ? LIVE_QUICK_NUDGES : classTopicStarters).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  disabled={isThinking}
+                  onClick={() => void sendMessage(chip)}
+                  className="rounded-xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3 py-1.5 text-left text-xs font-bold text-[var(--bg-ink)] transition-colors hover:border-[#00796B] hover:bg-[var(--bg-peacock-container)] disabled:opacity-50 cursor-pointer"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column on Desktop: Live Conversation Thread + Composer */}
+        <div className="flex flex-col gap-3.5 lg:col-span-8">
+          {/* Conversation Bubbles */}
+          <div
+            ref={listRef}
+            className="flex min-h-[220px] max-h-[340px] flex-1 flex-col gap-3 overflow-y-auto rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4 sm:min-h-[320px] sm:max-h-[420px] lg:min-h-[440px] lg:max-h-[520px] lg:p-5"
+          >
+            {messages.map((m) => (
+              <div
+                key={m.id}
+                className={`max-w-[88%] rounded-[18px] px-4 py-3 text-sm leading-relaxed sm:max-w-[78%] sm:text-[15px] ${
+                  m.role === 'teacher'
+                    ? 'self-start border border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-ink)]'
+                    : 'self-end bg-[#E65100] text-white'
+                }`}
+              >
+                {m.photoPreview && (
+                  <img
+                    src={m.photoPreview}
+                    alt="Shared textbook page"
+                    className="mb-2 max-h-36 w-full rounded-xl object-cover"
+                  />
+                )}
+                <div>{m.text}</div>
+              </div>
+            ))}
+            {interimTranscript && (
+              <div className="self-end rounded-[18px] bg-[#E65100]/75 px-3.5 py-2 text-xs italic text-white">
+                {interimTranscript}...
+              </div>
+            )}
+            {isTranscribing && (
+              <div className="inline-flex items-center gap-2 self-end rounded-[18px] bg-[#00796B] px-3.5 py-2 text-xs font-bold text-white">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Understanding your voice...</span>
+              </div>
+            )}
+            {isThinking && (
+              <div className="inline-flex items-center gap-2 self-start rounded-[18px] border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-2.5 text-xs font-bold text-[#E65100]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Boli-Guru is replying...</span>
+              </div>
+            )}
+          </div>
+
+          {/* Inline Book Photo Prompt */}
+          {promptBookPhoto && (
+            <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E65100]/35 bg-[var(--bg-marigold-container)] px-4 py-3">
+              <div className="text-xs font-bold text-[var(--bg-on-marigold-container)] sm:text-sm">
+                Can&apos;t remember? Show a photo of your book page right here!
+              </div>
+              <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#E65100] px-3.5 py-2 text-xs font-extrabold text-white">
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Show Book</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleInlinePhoto}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* Mobile/Tablet Topic Starters Strip */}
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5 lg:hidden">
+            {(hasStartedChat ? LIVE_QUICK_NUDGES : classTopicStarters).map((chip) => (
+              <button
+                key={chip}
+                type="button"
                 disabled={isThinking}
-                onChange={handleInlinePhoto}
-                className="hidden"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={!input.trim() || isThinking}
-              onClick={() => void sendMessage(input)}
-              aria-label="Send message"
-              className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[#E65100] text-white transition-colors disabled:opacity-45 cursor-pointer"
+                onClick={() => void sendMessage(chip)}
+                className="shrink-0 rounded-full border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold text-[var(--bg-ink)] transition-colors hover:border-[#00796B] hover:bg-[var(--bg-peacock-container)] disabled:opacity-50 cursor-pointer"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          {recognitionError && (
+            <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
+          )}
+          {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
+
+          {/* Live Acoustic Waveform on Mobile/Tablet */}
+          {isListening && (
+            <div
+              aria-label="Microphone listening"
+              className="flex h-11 items-end justify-center gap-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)] px-4 py-2 lg:hidden"
             >
-              {isThinking ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Send className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
+              {audioLevels.slice(0, 16).map((lv, idx) => (
+                <div
+                  key={idx}
+                  className="w-1.5 rounded-full bg-[#00796B] transition-transform duration-100"
+                  style={{
+                    height: '100%',
+                    transform: `scaleY(${Math.max(0.18, lv)})`,
+                    transformOrigin: 'bottom',
+                  }}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Controls Card: Mobile shows big Mic + Composer; Desktop shows clean Composer Bar */}
+          <div className="flex flex-col items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] px-4 py-4">
+            <div className="flex flex-col items-center gap-1.5 lg:hidden">
+              <button
+                type="button"
+                disabled={!sttSupported && !isActivelyRunning}
+                onClick={handleToggleLiveAssistant}
+                aria-label={isActivelyRunning ? 'Pause Live Assistant' : 'Start Live Assistant'}
+                className={`grid h-[78px] w-[78px] place-items-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50 cursor-pointer ${
+                  isActivelyRunning
+                    ? 'bg-gradient-to-br from-[#D32F2F] to-[#B71C1C] ring-8 ring-[#D32F2F]/15'
+                    : 'bg-gradient-to-br from-[#00897B] to-[#00695C] ring-8 ring-[#00796B]/15'
+                }`}
+              >
+                {isActivelyRunning ? (
+                  <PhoneOff className="h-8 w-8" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-8 w-8" aria-hidden="true" />
+                )}
+              </button>
+              <p className="text-center text-xs font-bold text-[var(--bg-muted)]">
+                {isActivelyRunning
+                  ? 'Tap red button anytime to pause'
+                  : sttSupported
+                    ? 'Tap mic to resume Live Assistant'
+                    : 'Voice mic unavailable — type below'}
+              </p>
+            </div>
+
+            {/* Text + Book Photo Composer Row */}
+            <div className="flex w-full items-center gap-2">
+              <input
+                type="text"
+                value={input}
+                disabled={isThinking}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void sendMessage(input);
+                }}
+                placeholder="Type your question or answer here..."
+                className="flex-1 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-4 py-3 text-sm text-[var(--bg-ink)] placeholder:text-[var(--bg-muted)] disabled:opacity-60"
+              />
+              <label
+                title="Show textbook page photo"
+                className="grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-2xl border border-[#E65100]/35 bg-[var(--bg-marigold-container)] text-[#E65100]"
+              >
+                <Camera className="h-4.5 w-4.5" aria-hidden="true" />
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={isThinking}
+                  onChange={handleInlinePhoto}
+                  className="hidden"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={!input.trim() || isThinking}
+                onClick={() => void sendMessage(input)}
+                aria-label="Send message"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[#E65100] text-white transition-colors disabled:opacity-45 cursor-pointer"
+              >
+                {isThinking ? (
+                  <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-4.5 w-4.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -740,7 +939,11 @@ export function TextbookPhotoView({
         body: JSON.stringify({
           topic: detectedTopic,
           classLevel: profile.classLevel,
+          boardCode: board.code,
+          boardShort: board.shortName,
           boardName: board.fullName,
+          boardAuthority: board.authority,
+          boardState: board.state,
           languageName: language.englishName,
           languageNative: language.nativeName,
         }),
@@ -783,7 +986,11 @@ export function TextbookPhotoView({
           mimeType: imageMimeType,
           childName: profile.childName,
           classLevel: profile.classLevel,
+          boardCode: board.code,
+          boardShort: board.shortName,
           boardName: board.fullName,
+          boardAuthority: board.authority,
+          boardState: board.state,
           languageName: language.englishName,
           languageNative: language.nativeName,
           languageCode: language.code,
@@ -804,7 +1011,10 @@ export function TextbookPhotoView({
           .join(' ');
         onSpeak(voiceOver, language.bcp47, language.englishName);
         onSaveLesson(parsed.detectedTopic || cleanTopic || 'Textbook Lesson', voiceOver, parsed.story);
-        void fetchStudyInfo(parsed.detectedTopic || cleanTopic);
+        // Stagger optional Google Study Info fetch slightly so TTS and Search Grounding don't burst together
+        window.setTimeout(() => {
+          void fetchStudyInfo(parsed.detectedTopic || cleanTopic);
+        }, 900);
       }
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Unable to explain textbook page.');
@@ -829,6 +1039,11 @@ export function TextbookPhotoView({
           answer: cleanAns,
           contextSummary: result?.extractedTextSummary || result?.explanation || topic,
           classLevel: profile.classLevel,
+          boardCode: board.code,
+          boardShort: board.shortName,
+          boardName: board.fullName,
+          boardAuthority: board.authority,
+          boardState: board.state,
           languageName: language.englishName,
           languageNative: language.nativeName,
         }),
@@ -866,9 +1081,9 @@ export function TextbookPhotoView({
         onBack={onBack}
       />
 
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
-        <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-          <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-2xl border border-[var(--bg-border)] bg-black/5">
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-start gap-5 px-4 pb-10 pt-2 sm:px-6 lg:grid-cols-12 lg:gap-6 lg:px-8">
+        <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5 sm:p-5 lg:sticky lg:top-28 lg:col-span-5">
+          <div className="relative flex h-48 w-full items-center justify-center overflow-hidden rounded-2xl border border-[var(--bg-border)] bg-black/5 sm:h-56">
             <img
               src={previewUrl || storyBannerImg}
               alt="Textbook page preview"
@@ -884,7 +1099,7 @@ export function TextbookPhotoView({
                 Snap or Upload Book Page
               </h3>
               <p className="text-xs text-[var(--bg-muted)]">
-                Class {profile.classLevel} • {board.shortName} • {language.nativeName}
+                Class {profile.classLevel} · {board.shortName} · {language.nativeName}
               </p>
             </div>
             {previewUrl && (
@@ -935,8 +1150,52 @@ export function TextbookPhotoView({
           </button>
         </div>
 
-        {/* Unreadable Photo Guidance (TextbookCameraScreen.kt) */}
-        {result && !result.imageReadable && (
+        <div className="flex flex-col gap-4 lg:col-span-7">
+          {!result && (
+            <div className="hidden flex-col gap-4 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-6 lg:flex">
+              <div className="flex items-center gap-3.5">
+                <div className="h-14 w-14 shrink-0 overflow-hidden rounded-full border-[3px] border-[#FFE5CC]">
+                  <img
+                    src={teacherAvatarImg}
+                    alt="Boli-Guru Teacher"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div>
+                  <h3 className="font-display text-xl font-bold text-[#E65100]">
+                    How Textbook Photo Works
+                  </h3>
+                  <p className="text-sm text-[var(--bg-muted)]">
+                    Upload any Class {profile.classLevel} ({board.shortName}) page or type a chapter name
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3.5 pt-1">
+                <div className="rounded-2xl bg-[var(--bg-marigold-container)]/55 p-4">
+                  <div className="font-display text-base font-bold text-[#E65100]">1. Explain</div>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--bg-on-marigold-container)]">
+                    Warm spoken teacher voice-over and simple recitation guide in {language.nativeName}.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--bg-peacock-container)]/55 p-4">
+                  <div className="font-display text-base font-bold text-[#00796B]">2. Story</div>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--bg-on-peacock-container)]">
+                    A relatable Indian story bringing the poem or chapter to life for young learners.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--bg-berry-container)]/55 p-4">
+                  <div className="font-display text-base font-bold text-[#8E24AA]">3. Oral Quiz</div>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--bg-on-berry-container)]">
+                    3 interactive questions where {profile.childName} can speak or type answers for gentle feedback.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Unreadable Photo Guidance (TextbookCameraScreen.kt) */}
+          {result && !result.imageReadable && (
           <div className="flex flex-col gap-2.5 rounded-[22px] border border-amber-500/40 bg-[var(--bg-turmeric-container)] p-4">
             <div className="flex items-center gap-2 font-display text-base font-bold text-[#E65100]">
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
@@ -1209,6 +1468,7 @@ export function TextbookPhotoView({
             </div>
           </>
         )}
+        </div>
       </div>
     </div>
   );
@@ -1273,7 +1533,13 @@ export function MyTextbooksView({
     }
   };
 
-  const filtered = chapters.filter((ch) => {
+  const scopedChapters = chapters.filter(
+    (ch) =>
+      ch.classLevel === profile.classLevel &&
+      (!ch.boardCode || ch.boardCode === board.code),
+  );
+
+  const filtered = scopedChapters.filter((ch) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -1284,7 +1550,7 @@ export function MyTextbooksView({
     );
   });
 
-  const allDownloaded = chapters.length > 0 && chapters.every((c) => c.downloaded);
+  const allDownloaded = scopedChapters.length > 0 && scopedChapters.every((c) => c.downloaded);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -1306,75 +1572,79 @@ export function MyTextbooksView({
         }
       />
 
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
-        <div className="rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-peacock-container)] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-display text-base font-bold text-[var(--bg-on-peacock-container)]">
-              <BookOpen className="h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>
-                Class {profile.classLevel} • {board.shortName}
-              </span>
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 pb-10 pt-2 sm:px-6 lg:px-8">
+        <div className="rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-peacock-container)] p-4.5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 font-display text-lg font-bold text-[var(--bg-on-peacock-container)] sm:text-xl">
+                <BookOpen className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span>
+                  Class {profile.classLevel} · {board.shortName}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-[var(--bg-on-peacock-container)]/80 sm:text-sm">
+                Search poems or stories by typing or speaking, discover {board.authority} chapters, listen offline, or play a quiz.
+              </p>
             </div>
             <button
               type="button"
               disabled={allDownloaded}
               onClick={onDownloadAll}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#00796B] px-2.5 py-1 text-[11px] font-extrabold text-white disabled:opacity-50 cursor-pointer"
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#00796B] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-50 cursor-pointer"
             >
-              <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{allDownloaded ? 'All Offline' : 'Save All'}</span>
+              <CloudDownload className="h-4 w-4" aria-hidden="true" />
+              <span>{allDownloaded ? 'All Offline' : 'Save All Offline'}</span>
             </button>
           </div>
-          <p className="mt-1 text-xs text-[var(--bg-on-peacock-container)]/80">
-            Search poems or stories by typing or speaking, discover {board.authority} chapters, listen offline, or play a quiz.
-          </p>
-          <div className="mt-3 flex gap-2">
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search poem, story, chapter..."
-              className="flex-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--bg-ink)]"
-            />
-            {sttSupported && (
-              <button
-                type="button"
-                disabled={isTranscribing}
-                onClick={() =>
-                  isListening ? onStopVoiceSearch() : onStartVoiceSearch((q) => setQuery(q))
-                }
-                aria-label={isListening ? 'Stop voice search' : 'Search by voice'}
-                className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white disabled:opacity-60 cursor-pointer ${
-                  isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
-                }`}
-              >
-                {isTranscribing ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : isListening ? (
-                  <MicOff className="h-4 w-4" />
-                ) : (
-                  <Mic className="h-4 w-4" />
-                )}
-              </button>
-            )}
+          <div className="mt-4 flex flex-col gap-2.5 md:flex-row md:items-center">
+            <div className="flex flex-1 gap-2">
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search poem, story, chapter..."
+                className="flex-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-surface)] px-4 py-2.5 text-sm text-[var(--bg-ink)]"
+              />
+              {sttSupported && (
+                <button
+                  type="button"
+                  disabled={isTranscribing}
+                  onClick={() =>
+                    isListening ? onStopVoiceSearch() : onStartVoiceSearch((q) => setQuery(q))
+                  }
+                  aria-label={isListening ? 'Stop voice search' : 'Search by voice'}
+                  className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white disabled:opacity-60 cursor-pointer ${
+                    isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
+                  }`}
+                >
+                  {isTranscribing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : isListening ? (
+                    <MicOff className="h-4 w-4" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={isDiscovering}
+              onClick={() => void handleDiscover()}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-[#00796B]/35 bg-[var(--bg-surface)] px-4 py-2 text-xs font-extrabold text-[#00796B] disabled:opacity-55 cursor-pointer"
+            >
+              {isDiscovering ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {isDiscovering
+                  ? `Finding Class ${profile.classLevel} ${board.shortName} Chapters...`
+                  : `Load Class ${profile.classLevel} (${board.shortName}) Chapters`}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={isDiscovering}
-            onClick={() => void handleDiscover()}
-            className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#00796B]/35 bg-[var(--bg-surface)] px-3 py-2 text-xs font-extrabold text-[#00796B] disabled:opacity-55 cursor-pointer"
-          >
-            {isDiscovering ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>
-              {isDiscovering
-                ? `Finding Class ${profile.classLevel} ${board.shortName} Chapters...`
-                : `Load Class ${profile.classLevel} (${board.shortName}) Chapters`}
-            </span>
-          </button>
         </div>
 
         {discoverError && (
@@ -1384,9 +1654,9 @@ export function MyTextbooksView({
           <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
         )}
 
-        <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3 lg:gap-5">
           {filtered.length === 0 ? (
-            <div className="flex flex-col items-center gap-2.5 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-6 text-center">
+            <div className="col-span-full flex flex-col items-center gap-2.5 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-8 text-center">
               <p className="text-sm font-bold text-[var(--bg-ink)]">
                 No offline chapters matched &ldquo;{query}&rdquo;
               </p>
@@ -1416,7 +1686,7 @@ export function MyTextbooksView({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <span className="text-[11px] font-bold text-[#00796B]">
-                      {ch.subject} • {ch.type}
+                      Class {ch.classLevel} • {ch.boardShort || board.shortName} • {ch.subject} • {ch.type}
                     </span>
                     <h3 className="mt-0.5 font-display text-base font-bold text-[var(--bg-ink)]">
                       {ch.title}
@@ -1502,9 +1772,19 @@ export function VoiceQuizView({
   onSaveQuizAttempt: (attempt: Omit<QuizAttemptRecord, 'id' | 'completedAt'>) => void;
   onBack: () => void;
 }) {
-  const [selectedSubject, setSelectedSubject] = useState(QUIZ_SUBJECTS[0]);
+  const quizSubjects = useMemo(
+    () => getQuizSubjectsForContext(language, profile.classLevel, board),
+    [board, language, profile.classLevel],
+  );
+  const [selectedSubject, setSelectedSubject] = useState(() => quizSubjects[0]);
   const [topic, setTopic] = useState(initialTopic || 'Plants & Nature');
   const [difficulty, setDifficulty] = useState<QuizDifficulty>('EASY');
+
+  useEffect(() => {
+    if (!quizSubjects.includes(selectedSubject)) {
+      setSelectedSubject(quizSubjects[0]);
+    }
+  }, [quizSubjects, selectedSubject]);
 
   // Book Photo Story/Poem Quiz state (matches VoiceQuizScreen.kt!)
   const [bookPhotoPreview, setBookPhotoPreview] = useState<string | null>(null);
@@ -1588,7 +1868,11 @@ export function VoiceQuizView({
           imageBase64: fromPhoto ? bookPhotoBase64 : null,
           mimeType: fromPhoto ? bookPhotoMime : 'image/jpeg',
           classLevel: profile.classLevel,
+          boardCode: board.code,
+          boardShort: board.shortName,
           boardName: board.fullName,
+          boardAuthority: board.authority,
+          boardState: board.state,
           languageName: language.englishName,
           languageNative: language.nativeName,
         }),
@@ -1733,408 +2017,429 @@ export function VoiceQuizView({
         }
       />
 
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
-        {/* Book Photo Story/Poem Quiz Card (matches VoiceQuizScreen.kt!) */}
-        {!current && !completed && (
-          <div className="flex flex-col gap-3 rounded-[24px] border border-[#8E24AA]/25 bg-[var(--bg-surface)] p-4">
-            <div
-              className="rounded-2xl p-3.5 text-white"
-              style={{
-                background: 'linear-gradient(135deg, #8E24AA 0%, #AB47BC 100%)',
-              }}
-            >
-              <h3 className="font-display text-base font-bold">
-                Snap Your Story or Poem Page!
-              </h3>
-              <p className="mt-0.5 text-xs text-white/90">
-                Upload today&apos;s school page — Boli-Guru turns it into a fun 5-question game!
-              </p>
-            </div>
-
-            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-[#8E24AA]/45 bg-[var(--bg-berry-container)]/60 px-4 py-3 text-xs font-extrabold text-[var(--bg-on-berry-container)]">
-              <Upload className="h-4 w-4" aria-hidden="true" />
-              <span>{bookPhotoPreview ? 'Change Book Photo' : 'Upload Book Page Photo'}</span>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleBookPhotoSelect}
-                className="hidden"
-              />
-            </label>
-
-            {bookPhotoPreview && (
-              <>
-                <div className="relative flex h-40 w-full items-center justify-center overflow-hidden rounded-2xl bg-black/5">
-                  <img
-                    src={bookPhotoPreview}
-                    alt="Selected book page for quiz"
-                    style={{transform: `rotate(${bookPhotoRotation}deg)`}}
-                    className="h-full w-full object-contain transition-transform"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Remove photo"
-                    onClick={() => {
-                      setBookPhotoPreview(null);
-                      setBookPhotoBase64(null);
-                    }}
-                    className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setBookPhotoRotation((r) => (r + 90) % 360)}
-                    className="inline-flex min-h-[46px] items-center justify-center rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
-                  >
-                    <RotateCw className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGenerating}
-                    onClick={() => void startQuiz(true)}
-                    className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#8E24AA] px-4 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer"
-                  >
-                    {isGenerating && generatingFromPhoto ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" />
-                    )}
-                    <span>
-                      {isGenerating && generatingFromPhoto
-                        ? 'Reading Story/Poem...'
-                        : 'Make Quiz from Book!'}
-                    </span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Topic & Difficulty Quiz Setup Card */}
-        <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-          <div className="flex items-center gap-3">
-            <div
-              className={`h-14 w-14 shrink-0 overflow-hidden rounded-full border-[3px] border-[#F3D8FA] ${
-                isSpeaking ? 'boli-speaking-ring' : ''
-              }`}
-            >
-              <img
-                src={teacherAvatarImg}
-                alt="Boli-Guru Quiz Teacher"
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            </div>
-            <div>
-              <h3 className="font-display text-base font-bold text-[#8E24AA]">
-                Audio-Visual Quiz
-              </h3>
-              <p className="text-xs text-[var(--bg-muted)]">
-                5 Questions • Tap or Speak • {language.nativeName}
-              </p>
-            </div>
-          </div>
-
-          {/* Subject Chips */}
-          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-            {QUIZ_SUBJECTS.map((subj) => (
-              <button
-                key={subj}
-                type="button"
-                onClick={() => setSelectedSubject(subj)}
-                className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-extrabold cursor-pointer ${
-                  selectedSubject === subj
-                    ? 'border-[#8E24AA] bg-[var(--bg-berry-container)] text-[#8E24AA]'
-                    : 'border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-muted)]'
-                }`}
-              >
-                {subj}
-              </button>
-            ))}
-          </div>
-
-          <input
-            type="text"
-            value={topic}
-            disabled={isGenerating}
-            onChange={(e) => setTopic(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void startQuiz(false);
-            }}
-            placeholder="Book story or poem topic"
-            className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
-          />
-
-          {/* Difficulty Selector (Easy / Medium / Challenging — matches VoiceQuizScreen.kt) */}
-          <div className="grid grid-cols-3 gap-1.5">
-            {(
-              [
-                {id: 'EASY', label: 'Easy'},
-                {id: 'MEDIUM', label: 'Medium'},
-                {id: 'CHALLENGING', label: 'Challenging'},
-              ] as const
-            ).map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => setDifficulty(d.id)}
-                className={`rounded-xl border py-2 text-xs font-extrabold cursor-pointer ${
-                  difficulty === d.id
-                    ? 'border-[#E65100] bg-[#E65100] text-white'
-                    : 'border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-ink)]'
-                }`}
-              >
-                {d.label}
-              </button>
-            ))}
-          </div>
-
-          {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={isGenerating}
-              onClick={() => void startQuiz(false)}
-              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#8E24AA] px-3 text-sm font-extrabold text-white disabled:opacity-60 cursor-pointer"
-            >
-              {isGenerating && !generatingFromPhoto && (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              )}
-              <span>
-                {isGenerating && !generatingFromPhoto
-                  ? 'Creating Quiz...'
-                  : questions.length > 0
-                    ? 'New Quiz'
-                    : 'Start Quiz'}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={!current}
-              onClick={() => current && speakQuestionAndOptions(current)}
-              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-sm font-extrabold text-[var(--bg-ink)] disabled:opacity-45 cursor-pointer"
-            >
-              {isLoadingSpeech ? (
-                <Loader2 className="h-4 w-4 animate-spin text-[#8E24AA]" aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-4 w-4 text-[#8E24AA]" aria-hidden="true" />
-              )}
-              <span>Read Aloud</span>
-            </button>
-          </div>
-        </div>
-
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 pb-10 pt-2 sm:px-6 lg:px-8">
         {recognitionError && (
           <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
         )}
 
-        {/* Completion Celebration Card + Retry Missed Questions */}
-        {completed && questions.length > 0 && (
-          <div className="flex flex-col items-center gap-3 rounded-[24px] border border-amber-500/35 bg-[var(--bg-turmeric-container)] p-5 text-center">
-            <div className="grid h-14 w-14 place-items-center rounded-full bg-amber-500 text-white shadow-sm">
-              <Trophy className="h-7 w-7" aria-hidden="true" />
-            </div>
-            <h3 className="font-display text-xl font-bold text-[var(--bg-on-turmeric-container)]">
-              {language.praise}
-            </h3>
-            <p className="text-sm font-bold text-[var(--bg-on-turmeric-container)] tabular-nums">
-              Score: {score} / {questions.length} Correct • +{score * 2} Stars Earned
-            </p>
-            <div className="mt-1 flex flex-wrap justify-center gap-2">
-              {missedQuestions.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleRetryMissed}
-                  className="min-h-[44px] rounded-2xl bg-[#00796B] px-5 text-xs font-extrabold text-white cursor-pointer"
-                >
-                  Retry {missedQuestions.length} Missed
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void startQuiz(false)}
-                className="min-h-[44px] rounded-2xl bg-[#8E24AA] px-5 text-xs font-extrabold text-white cursor-pointer"
+        <div
+          className={
+            !current && !completed
+              ? 'grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:gap-6'
+              : 'grid grid-cols-1 items-start gap-5 lg:grid-cols-12 lg:gap-6'
+          }
+        >
+          {/* Book Photo Story/Poem Quiz Card (matches VoiceQuizScreen.kt!) */}
+          {!current && !completed && (
+            <div className="flex flex-col gap-3.5 rounded-[24px] border border-[#8E24AA]/25 bg-[var(--bg-surface)] p-4.5 sm:p-5">
+              <div
+                className="rounded-2xl p-4 text-white"
+                style={{
+                  background: 'linear-gradient(135deg, #8E24AA 0%, #AB47BC 100%)',
+                }}
               >
-                Play Again
-              </button>
-            </div>
-          </div>
-        )}
+                <h3 className="font-display text-base font-bold sm:text-lg">
+                  Snap Your Story or Poem Page!
+                </h3>
+                <p className="mt-1 text-xs text-white/90 sm:text-sm">
+                  Upload today&apos;s school page — Boli-Guru turns it into a fun 5-question game!
+                </p>
+              </div>
 
-        {/* Active Quiz Question Stage */}
-        {current && (
-          <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-            {/* Step Header + Streak Badge */}
-            <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-[#8E24AA] tabular-nums">
-              <span>
-                Question {index + 1} of {questions.length}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {streak >= 2 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-marigold-container)] px-2.5 py-0.5 text-[11px] font-extrabold text-[#E65100]">
-                    <Flame className="h-3 w-3" aria-hidden="true" />
-                    {streak} Streak!
-                  </span>
-                )}
-                {sttSupported && selectedIdx === null && (
-                  <button
-                    type="button"
-                    disabled={isTranscribing}
-                    onClick={() =>
-                      isListening ? onStopListening() : onStartListening(handleVoiceAnswer)
-                    }
-                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer ${
-                      isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
-                    }`}
-                  >
-                    {isTranscribing ? (
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Mic className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    <span>
-                      {isTranscribing
-                        ? 'Checking...'
-                        : isListening
-                          ? 'Listening...'
-                          : 'Speak Answer'}
-                    </span>
-                  </button>
-                )}
+              <label className="flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-[#8E24AA]/45 bg-[var(--bg-berry-container)]/60 px-4 py-3 text-xs font-extrabold text-[var(--bg-on-berry-container)] transition-colors hover:bg-[var(--bg-berry-container)] sm:text-sm">
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>{bookPhotoPreview ? 'Change Book Photo' : 'Upload Book Page Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleBookPhotoSelect}
+                  className="hidden"
+                />
+              </label>
+
+              {bookPhotoPreview && (
+                <>
+                  <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-2xl bg-black/5 sm:h-56">
+                    <img
+                      src={bookPhotoPreview}
+                      alt="Selected book page for quiz"
+                      style={{transform: `rotate(${bookPhotoRotation}deg)`}}
+                      className="h-full w-full object-contain transition-transform"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Remove photo"
+                      onClick={() => {
+                        setBookPhotoPreview(null);
+                        setBookPhotoBase64(null);
+                      }}
+                      className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBookPhotoRotation((r) => (r + 90) % 360)}
+                      className="inline-flex min-h-[46px] items-center justify-center rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                    >
+                      <RotateCw className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => void startQuiz(true)}
+                      className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#8E24AA] px-4 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer"
+                    >
+                      {isGenerating && generatingFromPhoto ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      <span>
+                        {isGenerating && generatingFromPhoto
+                          ? 'Reading Story/Poem...'
+                          : 'Make Quiz from Book!'}
+                      </span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Topic & Difficulty Quiz Setup Card */}
+          <div
+            className={`flex flex-col gap-3.5 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5 sm:p-5 ${
+              current || completed ? 'lg:sticky lg:top-28 lg:col-span-4' : ''
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div
+                className={`h-14 w-14 shrink-0 overflow-hidden rounded-full border-[3px] border-[#F3D8FA] ${
+                  isSpeaking ? 'boli-speaking-ring' : ''
+                }`}
+              >
+                <img
+                  src={teacherAvatarImg}
+                  alt="Boli-Guru Quiz Teacher"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-bold text-[#8E24AA] sm:text-lg">
+                  Audio-Visual Quiz
+                </h3>
+                <p className="text-xs text-[var(--bg-muted)]">
+                  5 Questions • Tap or Speak • {language.nativeName}
+                </p>
               </div>
             </div>
 
-            {/* Colorful Question Step Dots (matches VoiceQuizScreen.kt) */}
-            <div className="flex gap-1.5">
-              {questions.map((qItem, idx) => (
-                <div
-                  key={qItem.id}
-                  className={`h-2 flex-1 rounded-full transition-colors ${
-                    idx < index
-                      ? 'bg-[#2E7D32]'
-                      : idx === index
-                        ? 'bg-[#8E24AA]'
-                        : 'bg-[var(--bg-border)]'
+            {/* Subject Chips */}
+            <div className="flex flex-wrap gap-1.5 pb-0.5">
+              {quizSubjects.map((subj) => (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => setSelectedSubject(subj)}
+                  className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-extrabold cursor-pointer ${
+                    selectedSubject === subj
+                      ? 'border-[#8E24AA] bg-[var(--bg-berry-container)] text-[#8E24AA]'
+                      : 'border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-muted)]'
                   }`}
-                />
+                >
+                  {subj}
+                </button>
               ))}
             </div>
 
-            {/* Collapsible Story/Poem Recap Bar */}
-            {storyRecap && (
-              <div className="rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)]/55 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-extrabold text-[#00796B]">
-                    {recapContentType} Recap • {activeQuizTopic}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label="Listen to recap"
-                      onClick={() => onSpeak(storyRecap, language.bcp47, language.englishName)}
-                      className="rounded-full p-1 text-[#00796B] hover:bg-black/5 cursor-pointer"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowRecap((v) => !v)}
-                      className="rounded-full border border-[#00796B]/35 px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#00796B] cursor-pointer"
-                    >
-                      {showRecap ? 'Hide' : 'Read'}
-                    </button>
-                  </div>
-                </div>
-                {showRecap && (
-                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-ink)]">
-                    {storyRecap}
-                  </p>
-                )}
-              </div>
-            )}
+            <input
+              type="text"
+              value={topic}
+              disabled={isGenerating}
+              onChange={(e) => setTopic(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void startQuiz(false);
+              }}
+              placeholder="Book story or poem topic"
+              className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
+            />
 
-            {heardAnswer && selectedIdx === null && (
-              <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
-                Heard: &ldquo;{heardAnswer}&rdquo; — say A, B, C, or D (अ/ब/क/ड) or tap an option.
-              </p>
-            )}
-
-            <h3 className="font-display text-lg font-bold leading-snug text-[var(--bg-ink)]">
-              {current.question}
-            </h3>
-
-            <div className="flex flex-col gap-2">
-              {current.options.map((opt, idx) => {
-                const letter = ['A', 'B', 'C', 'D'][idx];
-                const isSelected = selectedIdx === idx;
-                const isCorrect = idx === current.correctIndex;
-                let stateClass =
-                  'border-[var(--bg-border)] bg-[var(--bg-surface)] text-[var(--bg-ink)] hover:border-[#8E24AA]';
-                if (selectedIdx !== null) {
-                  if (isCorrect) {
-                    stateClass =
-                      'border-[#2E7D32] bg-[var(--bg-banyan-container)] text-[var(--bg-on-banyan-container)]';
-                  } else if (isSelected) {
-                    stateClass = 'border-[#C62828] bg-[#FFDAD6] text-[#8C1D18]';
-                  }
-                }
-                return (
-                  <div
-                    key={`${current.id}-${idx}`}
-                    className={`flex min-h-[52px] w-full items-center gap-1 rounded-2xl border transition-colors ${stateClass}`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectOption(idx)}
-                      className="flex flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm font-bold cursor-pointer"
-                    >
-                      <span>
-                        <strong className="mr-2 font-display">{letter}.</strong>
-                        {opt}
-                      </span>
-                      {selectedIdx !== null && isCorrect && (
-                        <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[#2E7D32]" />
-                      )}
-                      {selectedIdx !== null && isSelected && !isCorrect && (
-                        <XCircle className="h-4.5 w-4.5 shrink-0 text-[#C62828]" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Read option ${letter}`}
-                      onClick={() =>
-                        onSpeak(`Option ${letter}: ${opt}`, language.bcp47, language.englishName)
-                      }
-                      className="mr-1.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#8E24AA] hover:bg-black/5 cursor-pointer"
-                    >
-                      <Volume2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                );
-              })}
+            {/* Difficulty Selector (Easy / Medium / Challenging — matches VoiceQuizScreen.kt) */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  {id: 'EASY', label: 'Easy'},
+                  {id: 'MEDIUM', label: 'Medium'},
+                  {id: 'CHALLENGING', label: 'Challenging'},
+                ] as const
+              ).map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => setDifficulty(d.id)}
+                  className={`rounded-xl border py-2 text-xs font-extrabold cursor-pointer ${
+                    difficulty === d.id
+                      ? 'border-[#E65100] bg-[#E65100] text-white'
+                      : 'border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-ink)]'
+                  }`}
+                >
+                  {d.label}
+                </button>
+              ))}
             </div>
 
-            {selectedIdx !== null && (
-              <>
-                <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3 text-xs font-semibold leading-relaxed text-[var(--bg-on-banyan-container)]">
-                  {current.explanation}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleNext}
-                  className="min-h-[48px] rounded-2xl bg-[#00796B] px-4 text-sm font-extrabold text-white cursor-pointer"
-                >
-                  {index + 1 < questions.length ? 'Next Question →' : 'Finish Quiz & Celebrate'}
-                </button>
-              </>
-            )}
+            {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => void startQuiz(false)}
+                className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#8E24AA] px-3 text-sm font-extrabold text-white disabled:opacity-60 cursor-pointer"
+              >
+                {isGenerating && !generatingFromPhoto && (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>
+                  {isGenerating && !generatingFromPhoto
+                    ? 'Creating Quiz...'
+                    : questions.length > 0
+                      ? 'New Quiz'
+                      : 'Start Quiz'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={!current}
+                onClick={() => current && speakQuestionAndOptions(current)}
+                className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-sm font-extrabold text-[var(--bg-ink)] disabled:opacity-45 cursor-pointer"
+              >
+                {isLoadingSpeech ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#8E24AA]" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="h-4 w-4 text-[#8E24AA]" aria-hidden="true" />
+                )}
+                <span>Read Aloud</span>
+              </button>
+            </div>
           </div>
-        )}
+
+          {/* Right Stage: Completion Celebration OR Active Quiz Question */}
+          {(completed || current) && (
+            <div className="flex flex-col gap-4 lg:col-span-8">
+              {/* Completion Celebration Card + Retry Missed Questions */}
+              {completed && questions.length > 0 && (
+                <div className="flex flex-col items-center gap-3.5 rounded-[24px] border border-amber-500/35 bg-[var(--bg-turmeric-container)] p-6 text-center sm:p-8">
+                  <div className="grid h-16 w-16 place-items-center rounded-full bg-amber-500 text-white shadow-sm">
+                    <Trophy className="h-8 w-8" aria-hidden="true" />
+                  </div>
+                  <h3 className="font-display text-2xl font-bold text-[var(--bg-on-turmeric-container)]">
+                    {language.praise}
+                  </h3>
+                  <p className="text-sm font-bold text-[var(--bg-on-turmeric-container)] tabular-nums sm:text-base">
+                    Score: {score} / {questions.length} Correct • +{score * 2} Stars Earned
+                  </p>
+                  <div className="mt-1 flex flex-wrap justify-center gap-2.5">
+                    {missedQuestions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleRetryMissed}
+                        className="min-h-[46px] rounded-2xl bg-[#00796B] px-6 text-xs font-extrabold text-white cursor-pointer sm:text-sm"
+                      >
+                        Retry {missedQuestions.length} Missed
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void startQuiz(false)}
+                      className="min-h-[46px] rounded-2xl bg-[#8E24AA] px-6 text-xs font-extrabold text-white cursor-pointer sm:text-sm"
+                    >
+                      Play Again
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Active Quiz Question Stage */}
+              {current && (
+                <div className="flex flex-col gap-4 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5 sm:p-6">
+                  {/* Step Header + Streak Badge */}
+                  <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-[#8E24AA] tabular-nums sm:text-sm">
+                    <span>
+                      Question {index + 1} of {questions.length}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {streak >= 2 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-marigold-container)] px-2.5 py-0.5 text-[11px] font-extrabold text-[#E65100]">
+                          <Flame className="h-3 w-3" aria-hidden="true" />
+                          {streak} Streak!
+                        </span>
+                      )}
+                      {sttSupported && selectedIdx === null && (
+                        <button
+                          type="button"
+                          disabled={isTranscribing}
+                          onClick={() =>
+                            isListening ? onStopListening() : onStartListening(handleVoiceAnswer)
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer sm:text-xs ${
+                            isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
+                          }`}
+                        >
+                          {isTranscribing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isTranscribing
+                              ? 'Checking...'
+                              : isListening
+                                ? 'Listening...'
+                                : 'Speak Answer'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Colorful Question Step Dots (matches VoiceQuizScreen.kt) */}
+                  <div className="flex gap-1.5">
+                    {questions.map((qItem, idx) => (
+                      <div
+                        key={qItem.id}
+                        className={`h-2 flex-1 rounded-full transition-colors ${
+                          idx < index
+                            ? 'bg-[#2E7D32]'
+                            : idx === index
+                              ? 'bg-[#8E24AA]'
+                              : 'bg-[var(--bg-border)]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Collapsible Story/Poem Recap Bar */}
+                  {storyRecap && (
+                    <div className="rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)]/55 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-extrabold text-[#00796B]">
+                          {recapContentType} Recap • {activeQuizTopic}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Listen to recap"
+                            onClick={() => onSpeak(storyRecap, language.bcp47, language.englishName)}
+                            className="rounded-full p-1 text-[#00796B] hover:bg-black/5 cursor-pointer"
+                          >
+                            <Volume2 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowRecap((v) => !v)}
+                            className="rounded-full border border-[#00796B]/35 px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#00796B] cursor-pointer"
+                          >
+                            {showRecap ? 'Hide' : 'Read'}
+                          </button>
+                        </div>
+                      </div>
+                      {showRecap && (
+                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-ink)] sm:text-sm">
+                          {storyRecap}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {heardAnswer && selectedIdx === null && (
+                    <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
+                      Heard: &ldquo;{heardAnswer}&rdquo; — say A, B, C, or D (अ/ब/क/ड) or tap an option.
+                    </p>
+                  )}
+
+                  <h3 className="font-display text-lg font-bold leading-snug text-[var(--bg-ink)] sm:text-xl">
+                    {current.question}
+                  </h3>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {current.options.map((opt, idx) => {
+                      const letter = ['A', 'B', 'C', 'D'][idx];
+                      const isSelected = selectedIdx === idx;
+                      const isCorrect = idx === current.correctIndex;
+                      let stateClass =
+                        'border-[var(--bg-border)] bg-[var(--bg-surface)] text-[var(--bg-ink)] hover:border-[#8E24AA]';
+                      if (selectedIdx !== null) {
+                        if (isCorrect) {
+                          stateClass =
+                            'border-[#2E7D32] bg-[var(--bg-banyan-container)] text-[var(--bg-on-banyan-container)]';
+                        } else if (isSelected) {
+                          stateClass = 'border-[#C62828] bg-[#FFDAD6] text-[#8C1D18]';
+                        }
+                      }
+                      return (
+                        <div
+                          key={`${current.id}-${idx}`}
+                          className={`flex min-h-[56px] w-full items-center gap-1 rounded-2xl border transition-colors ${stateClass}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectOption(idx)}
+                            className="flex flex-1 items-center justify-between gap-2 px-3.5 py-3 text-left text-sm font-bold cursor-pointer"
+                          >
+                            <span>
+                              <strong className="mr-2 font-display">{letter}.</strong>
+                              {opt}
+                            </span>
+                            {selectedIdx !== null && isCorrect && (
+                              <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[#2E7D32]" />
+                            )}
+                            {selectedIdx !== null && isSelected && !isCorrect && (
+                              <XCircle className="h-4.5 w-4.5 shrink-0 text-[#C62828]" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Read option ${letter}`}
+                            onClick={() =>
+                              onSpeak(
+                                `Option ${letter}: ${opt}`,
+                                language.bcp47,
+                                language.englishName,
+                              )
+                            }
+                            className="mr-1.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#8E24AA] hover:bg-black/5 cursor-pointer"
+                          >
+                            <Volume2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {selectedIdx !== null && (
+                    <>
+                      <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3.5 text-xs font-semibold leading-relaxed text-[var(--bg-on-banyan-container)] sm:text-sm">
+                        {current.explanation}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleNext}
+                        className="min-h-[48px] rounded-2xl bg-[#00796B] px-5 text-sm font-extrabold text-white cursor-pointer sm:self-end"
+                      >
+                        {index + 1 < questions.length ? 'Next Question →' : 'Finish Quiz & Celebrate'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -2166,35 +2471,39 @@ export function LearningProgressView({
         onBack={onBack}
       />
 
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 pb-10 pt-2 sm:px-6 lg:px-8">
         {/* Exact 3 Summary Stat Cards from ProgressScreen */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <div className="flex flex-col items-center rounded-[18px] bg-[var(--bg-turmeric-container)] px-2 py-3 text-center">
-            <span className="font-display text-lg font-bold text-[#92400E] tabular-nums">
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-5">
+          <div className="flex flex-col items-center rounded-[20px] bg-[var(--bg-turmeric-container)] px-3 py-3.5 text-center sm:py-5">
+            <span className="font-display text-lg font-bold text-[#92400E] tabular-nums sm:text-2xl">
               {profile.stars} ⭐
             </span>
-            <span className="text-[11px] font-bold text-[#92400E]">Stars</span>
+            <span className="mt-0.5 text-[11px] font-bold text-[#92400E] sm:text-xs">Stars</span>
           </div>
-          <div className="flex flex-col items-center rounded-[18px] bg-[var(--bg-peacock-container)] px-2 py-3 text-center">
-            <span className="font-display text-lg font-bold text-[#00796B] tabular-nums">
+          <div className="flex flex-col items-center rounded-[20px] bg-[var(--bg-peacock-container)] px-3 py-3.5 text-center sm:py-5">
+            <span className="font-display text-lg font-bold text-[#00796B] tabular-nums sm:text-2xl">
               {profile.sessionsCompleted}
             </span>
-            <span className="text-[11px] font-bold text-[#00796B]">Sessions</span>
+            <span className="mt-0.5 text-[11px] font-bold text-[#00796B] sm:text-xs">
+              Sessions
+            </span>
           </div>
-          <div className="flex flex-col items-center rounded-[18px] bg-[var(--bg-banyan-container)] px-2 py-3 text-center">
-            <span className="font-display text-lg font-bold text-[#2E7D32] tabular-nums">
+          <div className="flex flex-col items-center rounded-[20px] bg-[var(--bg-banyan-container)] px-3 py-3.5 text-center sm:py-5">
+            <span className="font-display text-lg font-bold text-[#2E7D32] tabular-nums sm:text-2xl">
               {lessons.length}
             </span>
-            <span className="text-[11px] font-bold text-[#2E7D32]">Offline Pack</span>
+            <span className="mt-0.5 text-[11px] font-bold text-[#2E7D32] sm:text-xs">
+              Offline Pack
+            </span>
           </div>
         </div>
 
         {/* 2 Tabs: Recent Activity & Offline Pack */}
-        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] p-1">
+        <div className="grid w-full max-w-md grid-cols-2 gap-1.5 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] p-1">
           <button
             type="button"
             onClick={() => setActiveTab('activity')}
-            className={`rounded-xl py-2.5 text-xs font-extrabold cursor-pointer ${
+            className={`rounded-xl py-2.5 text-xs font-extrabold cursor-pointer sm:text-sm ${
               activeTab === 'activity'
                 ? 'bg-[#00796B] text-white'
                 : 'text-[var(--bg-muted)] hover:text-[var(--bg-ink)]'
@@ -2205,7 +2514,7 @@ export function LearningProgressView({
           <button
             type="button"
             onClick={() => setActiveTab('offline')}
-            className={`rounded-xl py-2.5 text-xs font-extrabold cursor-pointer ${
+            className={`rounded-xl py-2.5 text-xs font-extrabold cursor-pointer sm:text-sm ${
               activeTab === 'offline'
                 ? 'bg-[#E65100] text-white'
                 : 'text-[var(--bg-muted)] hover:text-[var(--bg-ink)]'
@@ -2216,19 +2525,19 @@ export function LearningProgressView({
         </div>
 
         {activeTab === 'activity' ? (
-          <div className="flex flex-col gap-2.5">
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:gap-5">
             {quizAttempts.map((attempt) => (
               <div
                 key={attempt.id}
-                className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5"
+                className="rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4 sm:p-5"
               >
-                <div className="flex items-center justify-between text-[11px] font-extrabold">
+                <div className="flex items-center justify-between text-[11px] font-extrabold sm:text-xs">
                   <span className="text-[#E65100]">Voice Quiz • {attempt.difficulty}</span>
                   <span className="text-[#2E7D32] tabular-nums">
                     {attempt.correctCount}/{attempt.totalQuestions} Correct
                   </span>
                 </div>
-                <div className="mt-1 font-display text-base font-bold text-[var(--bg-ink)]">
+                <div className="mt-1.5 font-display text-base font-bold text-[var(--bg-ink)] sm:text-lg">
                   {attempt.subject}: {attempt.topic}
                 </div>
               </div>
@@ -2237,33 +2546,33 @@ export function LearningProgressView({
             {lessons.map((lesson) => (
               <div
                 key={`act-${lesson.id}`}
-                className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5"
+                className="rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4 sm:p-5"
               >
-                <div className="flex items-center justify-between text-[11px] font-extrabold">
+                <div className="flex items-center justify-between text-[11px] font-extrabold sm:text-xs">
                   <span className="text-[#00796B]">
                     Class {lesson.classLevel} • {lesson.boardShort}
                   </span>
                   <span className="text-[#2E7D32]">Completed ✓</span>
                 </div>
-                <div className="mt-1 font-display text-base font-bold text-[var(--bg-ink)]">
+                <div className="mt-1.5 font-display text-base font-bold text-[var(--bg-ink)] sm:text-lg">
                   {lesson.title}
                 </div>
-                <p className="mt-1 line-clamp-2 text-xs text-[var(--bg-muted)]">
+                <p className="mt-1 line-clamp-2 text-xs text-[var(--bg-muted)] sm:text-sm">
                   {lesson.spokenText}
                 </p>
               </div>
             ))}
 
             {quizAttempts.length === 0 && lessons.length === 0 && (
-              <div className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5 text-center text-xs text-[var(--bg-muted)]">
+              <div className="col-span-full rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--bg-muted)]">
                 Talk with Boli-Guru, scan a textbook page, or play a quiz to see your activity here.
               </div>
             )}
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:gap-5">
             {lessons.length === 0 ? (
-              <div className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5 text-center text-xs text-[var(--bg-muted)]">
+              <div className="col-span-full rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--bg-muted)]">
                 Lessons from Talk Live and Textbook Photo are automatically cached here for offline revision.
               </div>
             ) : (
@@ -2272,10 +2581,10 @@ export function LearningProgressView({
                 return (
                   <div
                     key={lesson.id}
-                    className="flex flex-col gap-2 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4"
+                    className="flex flex-col gap-2.5 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4 sm:p-5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-extrabold text-[#2E7D32]">
+                      <span className="text-[11px] font-extrabold text-[#2E7D32] sm:text-xs">
                         Class {lesson.classLevel} • {lesson.boardShort} • {lessonLang.nativeName}
                       </span>
                       <button
@@ -2289,14 +2598,14 @@ export function LearningProgressView({
                         <span>Listen</span>
                       </button>
                     </div>
-                    <h4 className="font-display text-base font-bold text-[var(--bg-ink)]">
+                    <h4 className="font-display text-base font-bold text-[var(--bg-ink)] sm:text-lg">
                       {lesson.title}
                     </h4>
-                    <p className="text-xs leading-relaxed text-[var(--bg-muted)]">
+                    <p className="text-xs leading-relaxed text-[var(--bg-muted)] sm:text-sm">
                       {lesson.spokenText}
                     </p>
                     {lesson.storyText && (
-                      <div className="rounded-xl bg-[var(--bg-turmeric-container)]/65 p-2.5 text-xs text-[var(--bg-on-turmeric-container)]">
+                      <div className="rounded-xl bg-[var(--bg-turmeric-container)]/65 p-3 text-xs text-[var(--bg-on-turmeric-container)] sm:text-sm">
                         <strong>Story:</strong> {lesson.storyText}
                       </div>
                     )}
@@ -2358,8 +2667,15 @@ export function ParentModeView({
 
   const defaultSummary = `${profile.childName} is studying in Class ${profile.classLevel} (${board.fullName}) with ${profile.sessionsCompleted} completed lessons and ${profile.stars} stars earned. Voice explanations, textbook analysis, and quizzes are synced to Class ${profile.classLevel} and ${board.shortName}.`;
 
-  const generateWeeklyReport = async () => {
-    if (isGeneratingReport) return;
+  const isGeneratingReportRef = useRef(false);
+  const lastFetchedReportKeyRef = useRef('');
+
+  const generateWeeklyReport = async (force = false) => {
+    const requestKey = `${profile.childName}|${profile.classLevel}|${board.fullName}|${profile.stars}|${profile.sessionsCompleted}|${parentLanguage.code}|${recentTopics.join(',')}`;
+    if (isGeneratingReportRef.current) return;
+    if (!force && lastFetchedReportKeyRef.current === requestKey && aiReport) return;
+
+    isGeneratingReportRef.current = true;
     setReportError(null);
     setIsGeneratingReport(true);
     try {
@@ -2369,7 +2685,11 @@ export function ParentModeView({
         body: JSON.stringify({
           childName: profile.childName,
           classLevel: profile.classLevel,
+          boardCode: board.code,
+          boardShort: board.shortName,
           boardName: board.fullName,
+          boardAuthority: board.authority,
+          boardState: board.state,
           stars: profile.stars,
           sessionsCompleted: profile.sessionsCompleted,
           recentTopics,
@@ -2384,21 +2704,23 @@ export function ParentModeView({
       if (!resp.ok || !data.report) {
         throw new Error(data.error || 'Could not generate weekly report.');
       }
+      lastFetchedReportKeyRef.current = requestKey;
       setAiReport(data.report);
     } catch (err) {
       setReportError(err instanceof Error ? err.message : 'Unable to refresh report.');
     } finally {
+      isGeneratingReportRef.current = false;
       setIsGeneratingReport(false);
     }
   };
 
-  // Auto-refresh report in parent's selected language when unlocked or parentLanguage changes
+  // Auto-refresh report when unlocked or parent language / Class / Board filter changes
   useEffect(() => {
     if (unlocked) {
-      void generateWeeklyReport();
+      void generateWeeklyReport(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unlocked, parentLanguage.code]);
+  }, [unlocked, parentLanguage.code, profile.classLevel, board.code]);
 
   const handleUnlock = async () => {
     const digits = pin.trim();
@@ -2445,14 +2767,14 @@ export function ParentModeView({
         }
       />
 
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-5 px-4 pb-10 pt-2 sm:px-6 lg:px-8">
         {!unlocked ? (
-          <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5">
-            <div className="flex items-center gap-2 font-display text-lg font-bold text-[#00796B]">
+          <div className="mx-auto my-6 flex w-full max-w-md flex-col gap-3.5 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-6 shadow-sm sm:p-7">
+            <div className="flex items-center gap-2 font-display text-xl font-bold text-[#00796B]">
               <Lock className="h-5 w-5" aria-hidden="true" />
               <span>Guardian PIN Lock</span>
             </div>
-            <p className="text-xs leading-relaxed text-[var(--bg-muted)]">
+            <p className="text-xs leading-relaxed text-[var(--bg-muted)] sm:text-sm">
               Parent Mode keeps weekly progress reports, Class/Board edits, and privacy settings safe for guardians. Enter your 4-digit Parent Mode PIN to unlock.
             </p>
             <input
@@ -2479,145 +2801,153 @@ export function ParentModeView({
         ) : (
           <>
             {toastMessage && (
-              <div className="flex items-center gap-2 rounded-2xl border border-[#2E7D32]/30 bg-[var(--bg-banyan-container)] px-3.5 py-2.5 text-xs font-bold text-[var(--bg-on-banyan-container)]">
+              <div className="flex items-center gap-2 rounded-2xl border border-[#2E7D32]/30 bg-[var(--bg-banyan-container)] px-4 py-3 text-xs font-bold text-[var(--bg-on-banyan-container)] sm:text-sm">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32]" aria-hidden="true" />
                 <span>{toastMessage}</span>
               </div>
             )}
 
-            <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-lg font-bold text-[#00796B]">Weekly Report</h3>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={onOpenParentLanguagePicker}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#E65100]/35 bg-[var(--bg-cream)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--bg-ink)] cursor-pointer"
-                  >
-                    <Languages className="h-3.5 w-3.5 text-[#E65100]" aria-hidden="true" />
-                    <span>{parentLanguage.nativeName}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGeneratingReport}
-                    onClick={() => void generateWeeklyReport()}
-                    aria-label="Refresh weekly report"
-                    className="grid h-8 w-8 place-items-center rounded-full border border-[var(--bg-border)] text-[#00796B] hover:bg-black/5 disabled:opacity-50 cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${isGeneratingReport ? 'animate-spin' : ''}`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              {reportError && (
-                <InlineAlert message={reportError} onDismiss={() => setReportError(null)} />
-              )}
-
-              {isGeneratingReport ? (
-                <div className="flex items-center gap-2 py-3 text-xs font-bold text-[#00796B]">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  <span>Preparing report in {parentLanguage.nativeName}...</span>
-                </div>
-              ) : (
-                <p className="text-sm leading-relaxed text-[var(--bg-ink)]">{activeSummary}</p>
-              )}
-
-              <button
-                type="button"
-                disabled={isGeneratingReport}
-                onClick={() =>
-                  onSpeak(
-                    `${activeSummary} ${activeHomeTip}`,
-                    parentLanguage.bcp47,
-                    parentLanguage.englishName,
-                  )
-                }
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white disabled:opacity-55 cursor-pointer"
-              >
-                {isLoadingSpeech ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Volume2 className="h-4 w-4" aria-hidden="true" />
-                )}
-                <span>Listen to Audio Summary ({parentLanguage.nativeName})</span>
-              </button>
-
-              <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3 text-xs leading-relaxed text-[var(--bg-on-banyan-container)]">
-                <strong>Doing Well In:</strong> {activeDoingWell}
-              </div>
-              <div className="rounded-2xl bg-[var(--bg-turmeric-container)] p-3 text-xs leading-relaxed text-[var(--bg-on-turmeric-container)]">
-                <strong>Simple Ways to Help at Home:</strong> {activeHomeTip}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-              <h3 className="font-display text-lg font-bold text-[var(--bg-ink)]">
-                Child Privacy &amp; Account
-              </h3>
-              <p className="text-xs font-bold text-[#2E7D32]">
-                Student: {profile.childName} (Class {profile.classLevel} • {board.shortName} •{' '}
-                {language.nativeName}) • Guardian Consent Verified ✓
-              </p>
-              <p className="text-xs leading-relaxed text-[var(--bg-muted)]">
-                All conversations are strictly private to your signed-in account. Raw child voice recordings are never permanently saved.
-              </p>
-              <button
-                type="button"
-                onClick={onOpenEditDialog}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#00796B] px-4 text-sm font-extrabold text-white cursor-pointer"
-              >
-                <Pencil className="h-4 w-4" aria-hidden="true" />
-                <span>Edit Data (Class, Board &amp; Name)</span>
-              </button>
-
-              {confirmReset ? (
-                <div className="flex flex-col gap-2 rounded-2xl border border-[#C62828]/35 bg-[#FFDAD6]/60 p-3">
-                  <p className="text-xs font-bold text-[#8C1D18]">
-                    Permanently delete this student profile, stars, and saved lessons from your account?
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12 lg:gap-6">
+              <div className="flex flex-col gap-3.5 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-lg font-bold text-[#00796B] sm:text-xl">
+                    Weekly Report
+                  </h3>
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setConfirmReset(false)}
-                      className="min-h-[40px] rounded-xl border border-[var(--bg-border)] bg-[var(--bg-surface)] text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                      onClick={onOpenParentLanguagePicker}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#E65100]/35 bg-[var(--bg-cream)] px-3 py-1.5 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
                     >
-                      Cancel
+                      <Languages className="h-3.5 w-3.5 text-[#E65100]" aria-hidden="true" />
+                      <span>{parentLanguage.nativeName}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isGeneratingReport}
+                      onClick={() => void generateWeeklyReport(true)}
+                      aria-label="Refresh weekly report"
+                      className="grid h-9 w-9 place-items-center rounded-full border border-[var(--bg-border)] text-[#00796B] hover:bg-black/5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-4 w-4 ${isGeneratingReport ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {reportError && (
+                  <InlineAlert message={reportError} onDismiss={() => setReportError(null)} />
+                )}
+
+                {isGeneratingReport ? (
+                  <div className="flex items-center gap-2 py-3 text-xs font-bold text-[#00796B] sm:text-sm">
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>Preparing report in {parentLanguage.nativeName}...</span>
+                  </div>
+                ) : (
+                  <p className="text-sm leading-relaxed text-[var(--bg-ink)] sm:text-[15px]">
+                    {activeSummary}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isGeneratingReport}
+                  onClick={() =>
+                    onSpeak(
+                      `${activeSummary} ${activeHomeTip}`,
+                      parentLanguage.bcp47,
+                      parentLanguage.englishName,
+                    )
+                  }
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white disabled:opacity-55 cursor-pointer"
+                >
+                  {isLoadingSpeech ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span>Listen to Audio Summary ({parentLanguage.nativeName})</span>
+                </button>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3.5 text-xs leading-relaxed text-[var(--bg-on-banyan-container)] sm:text-sm">
+                    <strong>Doing Well In:</strong> {activeDoingWell}
+                  </div>
+                  <div className="rounded-2xl bg-[var(--bg-turmeric-container)] p-3.5 text-xs leading-relaxed text-[var(--bg-on-turmeric-container)] sm:text-sm">
+                    <strong>Simple Ways to Help at Home:</strong> {activeHomeTip}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3.5 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-5">
+                <h3 className="font-display text-lg font-bold text-[var(--bg-ink)] sm:text-xl">
+                  Child Privacy &amp; Account
+                </h3>
+                <p className="text-xs font-bold text-[#2E7D32] sm:text-sm">
+                  Student: {profile.childName} (Class {profile.classLevel} • {board.shortName} •{' '}
+                  {language.nativeName}) • Guardian Consent Verified ✓
+                </p>
+                <p className="text-xs leading-relaxed text-[var(--bg-muted)] sm:text-sm">
+                  All conversations are strictly private to your signed-in account. Raw child voice recordings are never permanently saved.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenEditDialog}
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#00796B] px-4 text-sm font-extrabold text-white cursor-pointer"
+                >
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                  <span>Edit Data (Class, Board &amp; Name)</span>
+                </button>
+
+                {confirmReset ? (
+                  <div className="flex flex-col gap-2.5 rounded-2xl border border-[#C62828]/35 bg-[#FFDAD6]/60 p-3.5">
+                    <p className="text-xs font-bold text-[#8C1D18]">
+                      Permanently delete this student profile, stars, and saved lessons from your account?
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReset(false)}
+                        className="min-h-[42px] rounded-xl border border-[var(--bg-border)] bg-[var(--bg-surface)] text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmReset(false);
+                          void onResetAllData();
+                        }}
+                        className="min-h-[42px] rounded-xl bg-[#C62828] text-xs font-extrabold text-white cursor-pointer"
+                      >
+                        Confirm Delete
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(true)}
+                      className="min-h-[46px] rounded-2xl border border-[#C62828] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[#C62828] cursor-pointer"
+                    >
+                      Delete Data
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        setConfirmReset(false);
-                        void onResetAllData();
+                        setUnlocked(false);
+                        void onSignOut();
                       }}
-                      className="min-h-[40px] rounded-xl bg-[#C62828] text-xs font-extrabold text-white cursor-pointer"
+                      className="min-h-[46px] rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
                     >
-                      Confirm Delete
+                      Sign Out
                     </button>
                   </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmReset(true)}
-                    className="min-h-[46px] rounded-2xl border border-[#C62828] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[#C62828] cursor-pointer"
-                  >
-                    Delete Data
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUnlocked(false);
-                      void onSignOut();
-                    }}
-                    className="min-h-[46px] rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
-                  >
-                    Sign Out
-                  </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </>
         )}

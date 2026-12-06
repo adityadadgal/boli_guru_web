@@ -43,6 +43,8 @@ export interface TextbookChapter {
   subject: string;
   languageCode: string;
   classLevel: number;
+  boardCode?: string;
+  boardShort?: string;
   type: 'Poem' | 'Story' | 'Lesson' | 'Science' | 'Maths';
   summary: string;
   recitationText: string;
@@ -662,11 +664,13 @@ export const ALL_INDIAN_BOARDS: EducationBoard[] = [
 
 export const DEFAULT_TEXTBOOK_CHAPTERS: TextbookChapter[] = [
   {
-    id: 'ch-mr-1',
+    id: 'ch-mr-3-1',
     title: 'पाऊस आला! (कविता)',
     subject: 'मराठी बालभारती',
     languageCode: 'mr',
     classLevel: 3,
+    boardCode: 'MSBSHSE',
+    boardShort: 'Maharashtra State Board',
     type: 'Poem',
     summary: 'पावसाचे आगमन, निसर्गातील हिरवळ आणि मुलांचा आनंद सांगणारी लयबद्ध कविता.',
     recitationText:
@@ -674,11 +678,13 @@ export const DEFAULT_TEXTBOOK_CHAPTERS: TextbookChapter[] = [
     downloaded: true,
   },
   {
-    id: 'ch-mr-2',
+    id: 'ch-mr-3-2',
     title: 'वनस्पतींचे भाग आणि पाणी',
     subject: 'परिसर अभ्यास (EVS)',
     languageCode: 'mr',
     classLevel: 3,
+    boardCode: 'MSBSHSE',
+    boardShort: 'Maharashtra State Board',
     type: 'Science',
     summary: 'झाडांची मुळे मातीतून पाणी कशी शोषतात आणि पाने सूर्यप्रकाशात अन्न कसे बनवतात.',
     recitationText:
@@ -686,51 +692,241 @@ export const DEFAULT_TEXTBOOK_CHAPTERS: TextbookChapter[] = [
     downloaded: true,
   },
   {
-    id: 'ch-hi-1',
+    id: 'ch-hi-3-1',
     title: 'सूरज और चिड़िया (कहानी)',
     subject: 'हिन्दी रिमझिम',
     languageCode: 'hi',
     classLevel: 3,
+    boardCode: 'CBSE',
+    boardShort: 'CBSE',
     type: 'Story',
     summary: 'सुबह सवेरे उठने और मेहनत करने की सीख देने वाली प्यारी कहानी।',
     recitationText:
       'सुबह सूरज की पहली किरण निकलते ही नन्हीं चिड़िया चहकने लगी। उसने सभी दोस्तों को जगाया और दाना चुगने निकल पड़ी। समय पर उठने से पूरा दिन खुशहाल बनता है।',
     downloaded: true,
   },
-  {
-    id: 'ch-en-1',
-    title: 'The Little Seed & Sunlight',
-    subject: 'English Balbharati / NCERT',
-    languageCode: 'en',
-    classLevel: 3,
-    type: 'Poem',
-    summary: 'A cheerful primary poem about how a tiny seed grows with raindrops and warm sunshine.',
-    recitationText:
-      'Deep in the soft brown soil sleeps a tiny seed. Warm golden sunlight wakes it up, and gentle raindrops give it a drink. Soon two green leaves peek out to say hello to the sky!',
-    downloaded: false,
-  },
-  {
-    id: 'ch-en-2',
-    title: 'Fun with Fractions & Sharing',
-    subject: 'Mathematics',
-    languageCode: 'en',
-    classLevel: 3,
-    type: 'Maths',
-    summary: 'Understand halves and quarters by sharing rotis and mango slices equally with friends.',
-    recitationText:
-      'When you cut one round roti into two equal parts, each piece is called one-half. When you share it equally among four friends, each piece is one-quarter!',
-    downloaded: false,
-  },
 ];
 
+/**
+ * Generates Class-wise and Board-wise starter chapters tailored to the student's active
+ * Class (1-5) and Education Board so no mismatched class/board content ever appears.
+ */
+export function getStarterChaptersForFilter(
+  classLevel: number,
+  board: EducationBoard,
+  language: BoliLanguage,
+): TextbookChapter[] {
+  const cls = Math.min(5, Math.max(1, Math.round(classLevel || 3)));
+  const boardKey = `${board.code}-${cls}`;
+
+  // Include matching curated offline classics if they match both Class and Board
+  const curatedMatches = DEFAULT_TEXTBOOK_CHAPTERS.filter(
+    (ch) => ch.classLevel === cls && ch.boardCode === board.code,
+  );
+
+  const classTemplates: Record<
+    number,
+    Array<{
+      slug: string;
+      title: string;
+      subject: string;
+      type: TextbookChapter['type'];
+      summary: string;
+      recitationText: string;
+    }>
+  > = {
+    1: [
+      {
+        slug: 'rhymes-sounds',
+        title: `Morning Sun & Happy Birds (Class 1 ${board.shortName})`,
+        subject: `${language.englishName} / Language`,
+        type: 'Poem',
+        summary: `Simple Class 1 rhythm poem about sunrise, birds, and morning habits aligned with ${board.authority}.`,
+        recitationText:
+          'Good morning bright yellow sun! Little birds sing chirp, chirp, chirp on the green tree. Let us brush our teeth, smile big, and get ready for school!',
+      },
+      {
+        slug: 'counting-1-20',
+        title: `Counting Fruits & Shapes 1 to 20`,
+        subject: 'Mathematics',
+        type: 'Maths',
+        summary: `Class 1 early counting, shapes (circle, square, triangle), and tiny addition with mangoes and pencils.`,
+        recitationText:
+          'Let us count together! Two sweet mangoes plus three sweet mangoes make five mangoes. A round roti looks like a circle, and a textbook looks like a rectangle!',
+      },
+      {
+        slug: 'my-family-animals',
+        title: `My Family, Home & Friendly Animals`,
+        subject: 'EVS / Our World',
+        type: 'Science',
+        summary: `Class 1 beginner EVS lesson introducing family members, clean habits, and pets around our home.`,
+        recitationText:
+          'Our family loves and helps us every day. Around our home we see helpful animals like cows, dogs, and sparrows. We should always be kind to animals!',
+      },
+    ],
+    2: [
+      {
+        slug: 'raindrop-story',
+        title: `The Little Raindrop's Journey`,
+        subject: `${language.englishName} / Stories`,
+        type: 'Story',
+        summary: `Class 2 short story about a tiny raindrop falling from a cloud to help a thirsty marigold plant (${board.authority}).`,
+        recitationText:
+          'High in the grey monsoon cloud lived a tiny raindrop. Down it danced onto a thirsty garden leaf, making the marigold flower smile bright orange!',
+      },
+      {
+        slug: 'tens-and-ones',
+        title: `Fun with Tens, Ones & 2-Digit Sums`,
+        subject: 'Mathematics',
+        type: 'Maths',
+        summary: `Class 2 place value (tens and ones) and easy addition/subtraction using bundles of ten sticks.`,
+        recitationText:
+          'Ten single sticks tied together make one bundle of Ten! So twenty-four means two bundles of ten and four single sticks.',
+      },
+      {
+        slug: 'plants-around-us',
+        title: `Plants, Trees & Healthy Food`,
+        subject: 'EVS / Nature',
+        type: 'Science',
+        summary: `Class 2 EVS chapter exploring big trees, small shrubs, climbers, and fresh vegetables we eat.`,
+        recitationText:
+          'Big banyan and mango trees have strong brown trunks, while rose bushes are small shrubs. Eating fresh fruits and green vegetables keeps our body strong!',
+      },
+    ],
+    3: [
+      {
+        slug: 'seed-sunlight',
+        title: `The Little Seed & Sunlight`,
+        subject: `${board.authority} Language`,
+        type: 'Poem',
+        summary: `Class 3 poem about how a tiny seed sprouts with warm sunshine and monsoon raindrops (${board.shortName}).`,
+        recitationText:
+          'Deep in the soft brown soil sleeps a tiny seed. Warm golden sunlight wakes it up, and gentle raindrops give it a drink. Soon two green leaves peek out to say hello to the sky!',
+      },
+      {
+        slug: 'water-plants',
+        title: `Parts of a Plant & Saving Water`,
+        subject: 'EVS / Science',
+        type: 'Science',
+        summary: `Class 3 EVS lesson explaining roots, stem, leaves, flowers, and why every drop of clean water matters.`,
+        recitationText:
+          'Roots drink water from the soil like a straw, and green leaves make food using sunlight. Turning off taps tightly helps save clean water for everyone!',
+      },
+      {
+        slug: 'fractions-sharing',
+        title: `Fun with Halves, Quarters & Tables`,
+        subject: 'Mathematics',
+        type: 'Maths',
+        summary: `Class 3 introduction to equal sharing, simple fractions, and multiplication tables up to 10.`,
+        recitationText:
+          'When you cut one round roti into two equal parts, each piece is one-half. When you share it equally among four friends, each piece is one-quarter!',
+      },
+    ],
+    4: [
+      {
+        slug: 'rivers-hills',
+        title: `Rivers, Forests & Animal Habitats`,
+        subject: 'EVS / Science',
+        type: 'Science',
+        summary: `Class 4 ${board.authority} chapter on how rivers flow from mountains, forest ecosystems, and adaptations.`,
+        recitationText:
+          'Rivers begin as tiny streams high in the mountains and flow down to farms and towns. Forests give shelter to birds, deer, and tigers while keeping our air fresh!',
+      },
+      {
+        slug: 'multiplication-perimeter',
+        title: `Multiplication, Division & Shapes Perimeter`,
+        subject: 'Mathematics',
+        type: 'Maths',
+        summary: `Class 4 multi-digit multiplication, equal division word problems, and measuring boundary length.`,
+        recitationText:
+          'Division is just fair sharing into equal groups, and perimeter is the total distance all the way around the outside edge of your playground or notebook!',
+      },
+      {
+        slug: 'grammar-folk-tale',
+        title: `Clever Birbal & Naming Words (Story & Grammar)`,
+        subject: `${language.englishName} / Reading`,
+        type: 'Story',
+        summary: `Class 4 comprehension story with nouns, verbs, and moral thinking aligned to ${board.shortName}.`,
+        recitationText:
+          'Wisdom and calm thinking can solve even the hardest puzzle. While reading a story, spot the naming words for people and places and the action words that show what happens!',
+      },
+    ],
+    5: [
+      {
+        slug: 'water-cycle-solar',
+        title: `Water Cycle, Air & Solar System`,
+        subject: 'EVS / Science',
+        type: 'Science',
+        summary: `Class 5 ${board.authority} science chapter covering evaporation, condensation, precipitation, and our planets.`,
+        recitationText:
+          'Sunlight warms river water into invisible vapour that rises to form cool clouds. When cloud droplets grow heavy, they fall back to Earth as rain, completing the water cycle!',
+      },
+      {
+        slug: 'decimals-area-angles',
+        title: `Fractions, Decimals, Area & Angles`,
+        subject: 'Mathematics',
+        type: 'Maths',
+        summary: `Class 5 practical maths with tenths and hundredths, right/acute/obtuse angles, and rectangle area.`,
+        recitationText:
+          'One rupee has one hundred paise, which makes decimals easy to understand! And the area of a rectangular garden is simply its length multiplied by its breadth.',
+      },
+      {
+        slug: 'freedom-heritage-story',
+        title: `Stories of Courage & Our Heritage`,
+        subject: `${language.englishName} / Social Studies`,
+        type: 'Lesson',
+        summary: `Class 5 reading comprehension and heritage lesson aligned to ${board.shortName} (${board.state}).`,
+        recitationText:
+          'Learning about our local history, rivers, monuments, and kind leaders helps us understand how communities grew strong together across India.',
+      },
+    ],
+  };
+
+  const generated: TextbookChapter[] = (classTemplates[cls] || classTemplates[3]).map((item, idx) => ({
+    id: `starter-${boardKey}-${item.slug}`,
+    title: item.title,
+    subject: item.subject,
+    languageCode: language.code === 'mr' || language.code === 'hi' ? 'en' : 'en',
+    classLevel: cls,
+    boardCode: board.code,
+    boardShort: board.shortName,
+    type: item.type,
+    summary: item.summary,
+    recitationText: item.recitationText,
+    downloaded: idx === 0,
+  }));
+
+  return [...curatedMatches, ...generated];
+}
+
 export const QUIZ_SUBJECTS = [
-  'Marathi / Language',
+  'Language / Reading',
   'EVS / Science',
   'Mathematics',
   'English',
-  'Hindi',
   'Stories & Poems',
 ];
+
+export function getQuizSubjectsForContext(
+  language: BoliLanguage,
+  classLevel: number,
+  board: EducationBoard,
+): string[] {
+  const nativeSubject =
+    language.code === 'en' ? 'English / Reading' : `${language.englishName} (${language.nativeName})`;
+  const evsLabel = classLevel <= 2 ? 'EVS / Our World' : 'EVS / Science';
+  const base = [
+    nativeSubject,
+    evsLabel,
+    'Mathematics',
+    ...(language.code !== 'en' ? ['English'] : ['General Knowledge']),
+    'Stories & Poems',
+  ];
+  if (classLevel >= 4 && board.code !== 'IB') {
+    base.push('Social Studies / Geography');
+  }
+  return base;
+}
 
 export const LIVE_TOPIC_STARTERS = [
   "Today's School Day",
@@ -739,6 +935,55 @@ export const LIVE_TOPIC_STARTERS = [
   'Math Tables',
   'English Words',
 ];
+
+export function getLiveTopicStartersForClass(
+  classLevel: number,
+  board: EducationBoard,
+): string[] {
+  const cls = Math.min(5, Math.max(1, Math.round(classLevel || 3)));
+  switch (cls) {
+    case 1:
+      return [
+        "Today's School Rhyme",
+        'Counting 1 to 20',
+        'Friendly Animals & Birds',
+        'My Family & Home',
+        'Easy Letter Sounds',
+      ];
+    case 2:
+      return [
+        "Today's School Story",
+        'Plants Around Us',
+        'Tens & Ones Addition',
+        'Seasons & Rain',
+        'New English Words',
+      ];
+    case 3:
+      return [
+        "Today's School Lesson",
+        'Parts of a Plant',
+        'Halves & Quarters',
+        'Water & Clean Habits',
+        `${board.shortName} Poem Practice`,
+      ];
+    case 4:
+      return [
+        "Today's School Chapter",
+        'Rivers & Animal Habitats',
+        'Multiplication & Division',
+        'Grammar & Short Stories',
+        `${board.shortName} Science Doubt`,
+      ];
+    default:
+      return [
+        "Today's School Chapter",
+        'Water Cycle & Solar System',
+        'Fractions, Decimals & Area',
+        'Our Heritage & Geography',
+        `${board.shortName} Revision`,
+      ];
+  }
+}
 
 export const LIVE_QUICK_NUDGES = [
   'Explain with an Indian example',
