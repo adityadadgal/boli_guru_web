@@ -47,6 +47,8 @@ import {
   TextbookAnalysisResult,
   TextbookChapter,
 } from '../data/boliGuruData';
+import teacherAvatarImg from '../assets/images/teacher_avatar.jpg';
+import storyBannerImg from '../assets/images/story_banner.jpg';
 
 function SubScreenHeader({
   title,
@@ -430,7 +432,7 @@ export function LiveVoiceView({
             } ${isSpeaking ? 'boli-speaking-ring' : ''}`}
           >
             <img
-              src="/src/assets/images/teacher_avatar.jpg"
+              src={teacherAvatarImg}
               alt="Boli-Guru Teacher"
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
@@ -867,7 +869,7 @@ export function TextbookPhotoView({
         <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
           <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-2xl border border-[var(--bg-border)] bg-black/5">
             <img
-              src={previewUrl || '/src/assets/images/story_banner.jpg'}
+              src={previewUrl || storyBannerImg}
               alt="Textbook page preview"
               referrerPolicy="no-referrer"
               style={{transform: `rotate(${rotationDeg}deg)`}}
@@ -1820,7 +1822,7 @@ export function VoiceQuizView({
               }`}
             >
               <img
-                src="/src/assets/images/teacher_avatar.jpg"
+                src={teacherAvatarImg}
                 alt="Boli-Guru Quiz Teacher"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"

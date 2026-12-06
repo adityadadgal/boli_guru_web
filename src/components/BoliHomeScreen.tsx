@@ -14,6 +14,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import {BoliLanguage, EducationBoard, StudentProfile} from '../data/boliGuruData';
+import teacherAvatarImg from '../assets/images/teacher_avatar.jpg';
 
 export type BoliScreen =
   | 'home'
@@ -118,7 +119,7 @@ export function BoliHomeScreen({
           }`}
         >
           <img
-            src="/src/assets/images/teacher_avatar.jpg"
+            src={teacherAvatarImg}
             alt="Boli-Guru Teacher"
             referrerPolicy="no-referrer"
             className="h-full w-full object-cover"
