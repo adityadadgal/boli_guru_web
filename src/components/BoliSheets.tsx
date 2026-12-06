@@ -27,11 +27,42 @@ export function BoardPickerSheet({
   const filtered = ALL_INDIAN_BOARDS.filter(
     (b) =>
       !q ||
+      b.code.toLowerCase().includes(q) ||
       b.shortName.toLowerCase().includes(q) ||
       b.fullName.toLowerCase().includes(q) ||
       b.state.toLowerCase().includes(q) ||
       b.authority.toLowerCase().includes(q),
   );
+
+  const nationalBoards = filtered.filter((b) => b.isNational);
+  const stateBoards = filtered.filter((b) => !b.isNational);
+
+  const renderBoardRow = (b: EducationBoard) => {
+    const active = b.code === selectedCode;
+    return (
+      <button
+        key={b.code}
+        type="button"
+        onClick={() => {
+          onSelect(b);
+          onClose();
+        }}
+        className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-3 text-left transition-colors cursor-pointer ${
+          active
+            ? 'border-[#00796B] bg-[var(--bg-peacock-container)]'
+            : 'border-[var(--bg-border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-variant)]'
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="text-sm font-extrabold text-[var(--bg-ink)]">{b.shortName}</div>
+          <div className="text-xs text-[var(--bg-muted)]">
+            {b.state} • {b.authority}
+          </div>
+        </div>
+        {active && <Check className="h-4.5 w-4.5 shrink-0 text-[#00796B]" />}
+      </button>
+    );
+  };
 
   return (
     <div
@@ -44,9 +75,14 @@ export function BoardPickerSheet({
       >
         <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bg-border)]" />
         <div className="flex items-center justify-between">
-          <h3 className="font-display text-lg font-bold text-[#00796B]">
-            Select School Education Board
-          </h3>
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#00796B]">
+              Select School Education Board
+            </h3>
+            <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
+              All 36 National, International, State &amp; UT Boards
+            </p>
+          </div>
           <button
             type="button"
             aria-label="Close board selector"
@@ -69,32 +105,27 @@ export function BoardPickerSheet({
         </div>
 
         <div className="flex flex-col gap-2 overflow-y-auto pr-1">
-          {filtered.map((b) => {
-            const active = b.code === selectedCode;
-            return (
-              <button
-                key={b.code}
-                type="button"
-                onClick={() => {
-                  onSelect(b);
-                  onClose();
-                }}
-                className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-3 text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'border-[#00796B] bg-[var(--bg-peacock-container)]'
-                    : 'border-[var(--bg-border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-variant)]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-extrabold text-[var(--bg-ink)]">{b.shortName}</div>
-                  <div className="text-xs text-[var(--bg-muted)]">
-                    {b.state} • {b.authority}
-                  </div>
-                </div>
-                {active && <Check className="h-4.5 w-4.5 shrink-0 text-[#00796B]" />}
-              </button>
-            );
-          })}
+          {nationalBoards.length > 0 && (
+            <>
+              <div className="px-1 pt-1 text-[11px] font-extrabold uppercase tracking-wider text-[#00796B]">
+                National &amp; International Boards
+              </div>
+              {nationalBoards.map(renderBoardRow)}
+            </>
+          )}
+          {stateBoards.length > 0 && (
+            <>
+              <div className="px-1 pt-2 text-[11px] font-extrabold uppercase tracking-wider text-[#E65100]">
+                Indian State &amp; UT Boards
+              </div>
+              {stateBoards.map(renderBoardRow)}
+            </>
+          )}
+          {filtered.length === 0 && (
+            <p className="py-6 text-center text-xs font-semibold text-[var(--bg-muted)]">
+              No boards matched &ldquo;{query}&rdquo;
+            </p>
+          )}
         </div>
       </div>
     </div>
@@ -104,11 +135,13 @@ export function BoardPickerSheet({
 /* ==================== LANGUAGE PICKER BOTTOM SHEET ==================== */
 export function LanguagePickerSheet({
   open,
+  title = 'Select Learning Language',
   selectedCode,
   onSelect,
   onClose,
 }: {
   open: boolean;
+  title?: string;
   selectedCode: string;
   onSelect: (lang: BoliLanguage) => void;
   onClose: () => void;
@@ -122,7 +155,8 @@ export function LanguagePickerSheet({
       !q ||
       l.englishName.toLowerCase().includes(q) ||
       l.nativeName.toLowerCase().includes(q) ||
-      l.code.toLowerCase().includes(q),
+      l.code.toLowerCase().includes(q) ||
+      l.voiceAliases.some((a) => a.toLowerCase().includes(q)),
   );
 
   return (
@@ -136,9 +170,12 @@ export function LanguagePickerSheet({
       >
         <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bg-border)]" />
         <div className="flex items-center justify-between">
-          <h3 className="font-display text-lg font-bold text-[#E65100]">
-            Select Learning Language
-          </h3>
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#E65100]">{title}</h3>
+            <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
+              22 Scheduled Indian Languages + English (23 Total)
+            </p>
+          </div>
           <button
             type="button"
             aria-label="Close language selector"
@@ -149,17 +186,32 @@ export function LanguagePickerSheet({
           </button>
         </div>
 
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search मराठी, हिन्दी, தமிழ், বাংলা..."
-          className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm text-[var(--bg-ink)]"
-        />
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--bg-muted)]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search मराठी, हिन्दी, தமிழ், বাংলা, संस्कृतम्..."
+            className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] py-2.5 pl-10 pr-3.5 text-sm text-[var(--bg-ink)]"
+          />
+        </div>
 
         <div className="flex flex-col gap-2 overflow-y-auto pr-1">
           {filtered.map((l) => {
             const active = l.code === selectedCode;
+            const badgeClass =
+              l.testingStatus === 'VERIFIED'
+                ? 'bg-[var(--bg-banyan-container)] text-[#2E7D32]'
+                : l.testingStatus === 'BETA'
+                  ? 'bg-[var(--bg-turmeric-container)] text-[var(--bg-on-turmeric-container)]'
+                  : 'bg-[var(--bg-surface-variant)] text-[var(--bg-muted)]';
+            const badgeLabel =
+              l.testingStatus === 'VERIFIED'
+                ? 'Verified'
+                : l.testingStatus === 'BETA'
+                  ? 'Beta'
+                  : 'Text Mode';
             return (
               <button
                 key={l.code}
@@ -174,13 +226,26 @@ export function LanguagePickerSheet({
                     : 'border-[var(--bg-border)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-variant)]'
                 }`}
               >
-                <div>
-                  <div className="text-sm font-extrabold text-[var(--bg-ink)]">
-                    {l.nativeName} • {l.englishName}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-extrabold text-[var(--bg-ink)]">
+                      {l.nativeName} • {l.englishName}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${badgeClass}`}
+                    >
+                      {badgeLabel}
+                    </span>
                   </div>
-                  <div className="text-[11px] font-semibold text-[#2E7D32]">
-                    Voice In ✓ • Voice Out ✓ • Full Support
+                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--bg-muted)]">
+                    UI ✓ • AI ✓ • Voice In {l.sttAvailable ? '✓' : '•'} • Voice Out{' '}
+                    {l.ttsAvailable ? '✓' : '•'}
                   </div>
+                  {l.testingStatus !== 'VERIFIED' && (
+                    <div className="mt-0.5 line-clamp-1 text-[10.5px] text-[var(--bg-muted)]">
+                      {l.limitationNoticeNative}
+                    </div>
+                  )}
                 </div>
                 {active && <Check className="h-4.5 w-4.5 shrink-0 text-[#E65100]" />}
               </button>
@@ -278,17 +343,26 @@ export function EditStudentDialog({
             onChange={(e) => setBoardCode(e.target.value)}
             className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 py-2.5 text-sm text-[var(--bg-ink)]"
           >
-            {ALL_INDIAN_BOARDS.map((b) => (
-              <option key={b.code} value={b.code}>
-                {b.shortName} ({b.state})
-              </option>
-            ))}
+            <optgroup label="National & International Boards">
+              {ALL_INDIAN_BOARDS.filter((b) => b.isNational).map((b) => (
+                <option key={b.code} value={b.code}>
+                  {b.shortName} ({b.state})
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Indian State & UT Boards">
+              {ALL_INDIAN_BOARDS.filter((b) => !b.isNational).map((b) => (
+                <option key={b.code} value={b.code}>
+                  {b.shortName} ({b.state})
+                </option>
+              ))}
+            </optgroup>
           </select>
         </div>
 
         <div>
           <label className="mb-1 block text-xs font-extrabold text-[var(--bg-ink)]">
-            Learning Language
+            Learning Language (23 Indian Languages)
           </label>
           <select
             value={languageCode}

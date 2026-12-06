@@ -1,15 +1,25 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Camera,
   CheckCircle2,
+  CloudDownload,
   Download,
+  ExternalLink,
+  Flame,
+  Languages,
   Loader2,
   Lock,
   Mic,
   MicOff,
   Pencil,
+  PhoneOff,
+  RefreshCw,
+  RotateCw,
   Send,
+  Sparkles,
   Star,
   Trophy,
   Upload,
@@ -19,21 +29,33 @@ import {
 } from 'lucide-react';
 import {ChangeEvent, useEffect, useRef, useState} from 'react';
 import {
-  BOLI_LANGUAGES,
   BoliLanguage,
+  cannotExplainDetected,
+  detectLanguageSwitchRequest,
   EducationBoard,
+  findLanguageByCode,
+  howToReciteHeading,
+  LIVE_QUICK_NUDGES,
+  LIVE_TOPIC_STARTERS,
   OfflineLessonRecord,
+  QUIZ_SUBJECTS,
+  QuizAttemptRecord,
+  QuizDifficulty,
   QuizQuestion,
   StudentProfile,
+  StudyInfoResult,
+  TextbookAnalysisResult,
   TextbookChapter,
 } from '../data/boliGuruData';
 
 function SubScreenHeader({
   title,
+  subtitle,
   onBack,
   rightSlot,
 }: {
   title: string;
+  subtitle?: string;
   onBack: () => void;
   rightSlot?: React.ReactNode;
 }) {
@@ -48,7 +70,14 @@ function SubScreenHeader({
         >
           <ArrowLeft className="h-5 w-5" aria-hidden="true" />
         </button>
-        <h2 className="truncate font-display text-xl font-bold text-[var(--bg-ink)]">{title}</h2>
+        <div className="min-w-0">
+          <h2 className="truncate font-display text-xl font-bold leading-tight text-[var(--bg-ink)]">
+            {title}
+          </h2>
+          {subtitle && (
+            <p className="truncate text-[11px] font-bold text-[#00796B]">{subtitle}</p>
+          )}
+        </div>
       </div>
       {rightSlot}
     </header>
@@ -87,12 +116,14 @@ interface ChatMessage {
   id: string;
   role: 'teacher' | 'student';
   text: string;
+  photoPreview?: string;
 }
 
 export function LiveVoiceView({
   profile,
   language,
   board,
+  initialTopicHint,
   isSpeaking,
   isLoadingSpeech,
   isListening,
@@ -102,7 +133,10 @@ export function LiveVoiceView({
   recognitionError,
   audioLevels,
   onClearRecognitionError,
+  onOpenLanguagePicker,
+  onSwitchLanguage,
   onSpeak,
+  onStopSpeaking,
   onStartListening,
   onStopListening,
   onCompleteSession,
@@ -111,6 +145,7 @@ export function LiveVoiceView({
   profile: StudentProfile;
   language: BoliLanguage;
   board: EducationBoard;
+  initialTopicHint?: string;
   isSpeaking: boolean;
   isLoadingSpeech: boolean;
   isListening: boolean;
@@ -120,10 +155,13 @@ export function LiveVoiceView({
   recognitionError: string | null;
   audioLevels: number[];
   onClearRecognitionError: () => void;
-  onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
+  onOpenLanguagePicker: () => void;
+  onSwitchLanguage: (langCode: string) => void;
+  onSpeak: (text: string, bcp47?: string, languageName?: string, onEnd?: () => void) => void;
+  onStopSpeaking: () => void;
   onStartListening: (onFinal: (spoken: string) => void) => void;
   onStopListening: () => void;
-  onCompleteSession: (title: string, spokenText: string) => void;
+  onCompleteSession: (title: string, spokenText: string, storyText?: string) => void;
   onBack: () => void;
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
@@ -135,10 +173,38 @@ export function LiveVoiceView({
   ]);
   const [input, setInput] = useState('');
   const [isThinking, setIsThinking] = useState(false);
+  const [isLiveActive, setIsLiveActive] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const [promptBookPhoto, setPromptBookPhoto] = useState(false);
+  const [langSwitchedNotice, setLangSwitchedNotice] = useState<string | null>(null);
 
-  // Sync intro message if profile/language/board changed before conversation started
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const topicHandledRef = useRef<string>('');
+  const hasAutoStartedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const isLiveActiveRef = useRef(true);
+  const startListeningRef = useRef(onStartListening);
+  const sendMessageRef = useRef<
+    (rawText: string, photoOpts?: {base64: string; mimeType: string; previewUrl: string}) => Promise<void>
+  >(async () => {});
+
+  useEffect(() => {
+    isLiveActiveRef.current = isLiveActive;
+  }, [isLiveActive]);
+
+  useEffect(() => {
+    startListeningRef.current = onStartListening;
+  }, [onStartListening]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      isLiveActiveRef.current = false;
+    };
+  }, []);
+
+  // Sync intro message if profile/language changed before conversation started
   useEffect(() => {
     setMessages((prev) => {
       if (prev.length === 1 && prev[0].id === 'intro-1') {
@@ -158,15 +224,51 @@ export function LiveVoiceView({
     listRef.current?.scrollTo({top: listRef.current.scrollHeight, behavior: 'smooth'});
   }, [messages, isThinking, interimTranscript]);
 
-  const sendMessage = async (rawText: string) => {
-    const clean = rawText.trim();
-    if (!clean || isThinking) return;
+  const beginNextListeningTurn = () => {
+    if (!isMountedRef.current || !isLiveActiveRef.current || !sttSupported) return;
+    window.setTimeout(() => {
+      if (!isMountedRef.current || !isLiveActiveRef.current) return;
+      startListeningRef.current((spoken) => {
+        void sendMessageRef.current(spoken);
+      });
+    }, 280);
+  };
 
+  const sendMessage = async (
+    rawText: string,
+    photoOpts?: {base64: string; mimeType: string; previewUrl: string},
+  ) => {
+    const clean = rawText.trim();
+    if ((!clean && !photoOpts) || isThinking) return;
+
+    onStopSpeaking();
+    onStopListening();
     setApiError(null);
+    setLangSwitchedNotice(null);
     onClearRecognitionError();
-    const studentMsg: ChatMessage = {id: `s-${Date.now()}`, role: 'student', text: clean};
-    const nextHistory = [...messages, studentMsg];
-    setMessages(nextHistory);
+
+    // Voice-triggered language switching (exact LanguageRegistry.kt behavior)
+    let activeLang = language;
+    if (clean) {
+      const requestedLang = detectLanguageSwitchRequest(clean);
+      if (requestedLang && requestedLang.code !== language.code) {
+        activeLang = requestedLang;
+        onSwitchLanguage(requestedLang.code);
+        setLangSwitchedNotice(`Switched to ${requestedLang.nativeName} (${requestedLang.englishName})`);
+      }
+      if (cannotExplainDetected(clean)) {
+        setPromptBookPhoto(true);
+      }
+    }
+
+    const studentMsg: ChatMessage = {
+      id: `s-${Date.now()}`,
+      role: 'student',
+      text: clean || 'Showed a textbook page photo',
+      photoPreview: photoOpts?.previewUrl,
+    };
+    const prevHistory = messages.slice(-6).map((m) => ({role: m.role, text: m.text}));
+    setMessages((prev) => [...prev, studentMsg]);
     setInput('');
     setIsThinking(true);
 
@@ -176,12 +278,14 @@ export function LiveVoiceView({
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           message: clean,
-          history: messages.slice(-6).map((m) => ({role: m.role, text: m.text})),
+          history: prevHistory,
+          imageBase64: photoOpts?.base64 || null,
+          mimeType: photoOpts?.mimeType || 'image/jpeg',
           childName: profile.childName,
           classLevel: profile.classLevel,
           boardName: board.fullName,
-          languageName: language.englishName,
-          languageNative: language.nativeName,
+          languageName: activeLang.englishName,
+          languageNative: activeLang.nativeName,
         }),
       });
 
@@ -190,30 +294,140 @@ export function LiveVoiceView({
         throw new Error(data.error || 'Could not reach Boli-Guru teacher. Please try again.');
       }
 
+      if (!isMountedRef.current) return;
       const reply = data.reply.trim();
       setMessages((prev) => [...prev, {id: `t-${Date.now()}`, role: 'teacher', text: reply}]);
-      onSpeak(reply, language.bcp47, language.englishName);
-      onCompleteSession(clean.slice(0, 42), reply);
+      onSpeak(reply, activeLang.bcp47, activeLang.englishName, () => {
+        beginNextListeningTurn();
+      });
+      onCompleteSession((clean || 'Textbook Page Chat').slice(0, 42), reply);
+      if (photoOpts) setPromptBookPhoto(false);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Unable to get teacher reply.');
+      if (isMountedRef.current) {
+        setApiError(err instanceof Error ? err.message : 'Unable to get teacher reply.');
+      }
     } finally {
-      setIsThinking(false);
+      if (isMountedRef.current) {
+        setIsThinking(false);
+      }
     }
   };
 
+  sendMessageRef.current = sendMessage;
+
+  // Auto-start Live Voice Assistant immediately on screen open (matches Android LiveVoiceScreen.kt)
+  useEffect(() => {
+    const hint = (initialTopicHint || '').trim();
+    if (hint) {
+      if (topicHandledRef.current !== hint) {
+        topicHandledRef.current = hint;
+        hasAutoStartedRef.current = true;
+        void sendMessageRef.current(hint);
+      }
+      return;
+    }
+
+    if (hasAutoStartedRef.current) return;
+    hasAutoStartedRef.current = true;
+    const introText = language.liveIntro(profile.childName, profile.classLevel, board.shortName);
+    onSpeak(introText, language.bcp47, language.englishName, () => {
+      beginNextListeningTurn();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTopicHint]);
+
+  const handleToggleLiveAssistant = () => {
+    const isBusyNow =
+      isLiveActive && (isListening || isSpeaking || isLoadingSpeech || isThinking || isTranscribing);
+
+    if (isBusyNow) {
+      isLiveActiveRef.current = false;
+      setIsLiveActive(false);
+      onStopSpeaking();
+      onStopListening();
+      return;
+    }
+
+    // Resume / wake up live listening turn immediately
+    isLiveActiveRef.current = true;
+    setIsLiveActive(true);
+    setApiError(null);
+    onClearRecognitionError();
+    onStopSpeaking();
+    if (sttSupported) {
+      startListeningRef.current((spoken) => {
+        void sendMessageRef.current(spoken);
+      });
+    }
+  };
+
+  const handleInlinePhoto = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        const comma = reader.result.indexOf(',');
+        const base64 = comma >= 0 ? reader.result.slice(comma + 1) : '';
+        if (base64) {
+          void sendMessage(input.trim(), {
+            base64,
+            mimeType: file.type || 'image/jpeg',
+            previewUrl: reader.result,
+          });
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const hasStartedChat = messages.length > 1;
   const lastTeacherMsg = [...messages].reverse().find((m) => m.role === 'teacher')?.text || '';
+  const isActivelyRunning =
+    isLiveActive && (isListening || isSpeaking || isLoadingSpeech || isThinking || isTranscribing);
+
+  const liveStatusText = isSpeaking
+    ? 'Boli-Guru is speaking...'
+    : isLoadingSpeech
+      ? 'Preparing voice...'
+      : isListening
+        ? 'Listening to you...'
+        : isTranscribing
+          ? 'Understanding your voice...'
+          : isThinking
+            ? 'Boli-Guru is thinking...'
+            : isLiveActive
+              ? 'Tap mic to speak'
+              : 'Live Assistant paused';
 
   return (
     <div className="flex flex-1 flex-col">
-      <SubScreenHeader title="Talk Live with Boli-Guru" onBack={onBack} />
+      <SubScreenHeader
+        title="Talk Live with Boli-Guru"
+        subtitle={liveStatusText}
+        onBack={onBack}
+        rightSlot={
+          <button
+            type="button"
+            onClick={onOpenLanguagePicker}
+            className="inline-flex min-h-[38px] items-center gap-1 rounded-full border border-[#E65100]/35 bg-[var(--bg-surface)] px-3 py-1 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+          >
+            <Languages className="h-3.5 w-3.5 text-[#E65100]" aria-hidden="true" />
+            <span>{language.nativeName}</span>
+          </button>
+        }
+      />
 
-      <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
-        {/* Teacher Header Card */}
+      <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-[18px] pb-6 pt-1">
+        {/* Friendly Teacher Card — simple & warm without board/class jargon */}
         <div className="flex items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5">
           <div
-            className={`h-15 w-15 shrink-0 overflow-hidden rounded-full border-[3px] border-[#FFE5CC] ${
-              isSpeaking ? 'boli-speaking-ring' : ''
-            }`}
+            className={`h-15 w-15 shrink-0 overflow-hidden rounded-full border-[3px] ${
+              isListening
+                ? 'border-[#00796B] ring-4 ring-[#00796B]/20'
+                : 'border-[#FFE5CC]'
+            } ${isSpeaking ? 'boli-speaking-ring' : ''}`}
           >
             <img
               src="/src/assets/images/teacher_avatar.jpg"
@@ -224,15 +438,17 @@ export function LiveVoiceView({
           </div>
           <div className="min-w-0 flex-1">
             <h3 className="font-display text-base font-bold text-[#E65100]">
-              Live Voice Teacher
+              Boli-Guru Teacher
             </h3>
-            <p className="truncate text-xs font-semibold text-[var(--bg-muted)]">
-              Class {profile.classLevel} • {board.shortName} • {language.nativeName}
-            </p>
+            <p className="truncate text-xs font-semibold text-[#00796B]">{liveStatusText}</p>
           </div>
           <button
             type="button"
-            onClick={() => onSpeak(lastTeacherMsg, language.bcp47, language.englishName)}
+            onClick={() =>
+              onSpeak(lastTeacherMsg, language.bcp47, language.englishName, () => {
+                beginNextListeningTurn();
+              })
+            }
             aria-label="Replay teacher voice"
             className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[#E65100] hover:bg-[#FFE5CC]/50 cursor-pointer"
           >
@@ -244,10 +460,23 @@ export function LiveVoiceView({
           </button>
         </div>
 
+        {language.testingStatus !== 'VERIFIED' && (
+          <div className="rounded-2xl border border-amber-500/30 bg-[var(--bg-turmeric-container)] px-3.5 py-2 text-[11px] font-semibold text-[var(--bg-on-turmeric-container)]">
+            {language.limitationNoticeNative}
+          </div>
+        )}
+
+        {langSwitchedNotice && (
+          <div className="flex items-center gap-2 rounded-2xl border border-[#2E7D32]/30 bg-[var(--bg-banyan-container)] px-3.5 py-2 text-xs font-bold text-[var(--bg-on-banyan-container)]">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#2E7D32]" aria-hidden="true" />
+            <span>{langSwitchedNotice}</span>
+          </div>
+        )}
+
         {/* Conversation Bubbles */}
         <div
           ref={listRef}
-          className="flex min-h-[220px] max-h-[340px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-cream)] p-3"
+          className="flex min-h-[195px] max-h-[290px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-cream)] p-3"
         >
           {messages.map((m) => (
             <div
@@ -258,7 +487,14 @@ export function LiveVoiceView({
                   : 'self-end bg-[#E65100] text-white'
               }`}
             >
-              {m.text}
+              {m.photoPreview && (
+                <img
+                  src={m.photoPreview}
+                  alt="Shared textbook page"
+                  className="mb-2 max-h-28 w-full rounded-xl object-cover"
+                />
+              )}
+              <div>{m.text}</div>
             </div>
           ))}
           {interimTranscript && (
@@ -280,6 +516,40 @@ export function LiveVoiceView({
           )}
         </div>
 
+        {/* Inline Book Photo Prompt */}
+        {promptBookPhoto && (
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E65100]/35 bg-[var(--bg-marigold-container)] px-3.5 py-2.5">
+            <div className="text-xs font-bold text-[var(--bg-on-marigold-container)]">
+              Can&apos;t remember? Show a photo of your book page right here!
+            </div>
+            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#E65100] px-3 py-1.5 text-xs font-extrabold text-white">
+              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Show Book</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleInlinePhoto}
+                className="hidden"
+              />
+            </label>
+          </div>
+        )}
+
+        {/* Topic Starters (before chat) OR Live Quick Nudges (during chat) */}
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {(hasStartedChat ? LIVE_QUICK_NUDGES : LIVE_TOPIC_STARTERS).map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              disabled={isThinking}
+              onClick={() => void sendMessage(chip)}
+              className="shrink-0 rounded-full border border-[var(--bg-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold text-[var(--bg-ink)] transition-colors hover:border-[#00796B] hover:bg-[var(--bg-peacock-container)] disabled:opacity-50 cursor-pointer"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+
         {recognitionError && (
           <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
         )}
@@ -289,7 +559,7 @@ export function LiveVoiceView({
         {isListening && (
           <div
             aria-label="Microphone listening"
-            className="flex h-12 items-end justify-center gap-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)] px-4 py-2"
+            className="flex h-11 items-end justify-center gap-1 rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)] px-4 py-2"
           >
             {audioLevels.slice(0, 16).map((lv, idx) => (
               <div
@@ -305,54 +575,73 @@ export function LiveVoiceView({
           </div>
         )}
 
-        {/* Input & Voice Controls */}
-        <div className="flex flex-col gap-2.5 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4">
-          <input
-            type="text"
-            value={input}
-            disabled={isThinking}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void sendMessage(input);
-            }}
-            placeholder={`Tell Boli-Guru what you learned today...`}
-            className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)] placeholder:text-[var(--bg-muted)] disabled:opacity-60"
-          />
-          <div className="grid grid-cols-2 gap-2.5">
+        {/* Hands-Free Live Assistant Circular Control (matches Android LiveVoiceScreen.kt) */}
+        <div className="flex flex-col items-center gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] px-4 py-4">
+          <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              disabled={!sttSupported || isThinking || isTranscribing}
-              onClick={() => {
-                if (isListening) {
-                  onStopListening();
-                } else {
-                  onStartListening((spoken) => void sendMessage(spoken));
-                }
-              }}
-              className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl px-4 text-sm font-extrabold text-white transition-colors disabled:opacity-50 cursor-pointer ${
-                isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
+              disabled={!sttSupported && !isActivelyRunning}
+              onClick={handleToggleLiveAssistant}
+              aria-label={isActivelyRunning ? 'Pause Live Assistant' : 'Start Live Assistant'}
+              className={`grid h-[78px] w-[78px] place-items-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-50 cursor-pointer ${
+                isActivelyRunning
+                  ? 'bg-gradient-to-br from-[#D32F2F] to-[#B71C1C] ring-8 ring-[#D32F2F]/15'
+                  : 'bg-gradient-to-br from-[#00897B] to-[#00695C] ring-8 ring-[#00796B]/15'
               }`}
             >
-              {isListening ? (
-                <MicOff className="h-4 w-4" aria-hidden="true" />
+              {isActivelyRunning ? (
+                <PhoneOff className="h-8 w-8" aria-hidden="true" />
               ) : (
-                <Mic className="h-4 w-4" aria-hidden="true" />
+                <Mic className="h-8 w-8" aria-hidden="true" />
               )}
-              <span>{isListening ? 'Stop Mic' : isTranscribing ? 'Listening...' : 'Speak'}</span>
             </button>
+            <p className="text-center text-xs font-bold text-[var(--bg-muted)]">
+              {isActivelyRunning
+                ? 'Tap red button anytime to pause'
+                : sttSupported
+                  ? 'Tap mic to resume Live Assistant'
+                  : 'Voice mic unavailable — type below'}
+            </p>
+          </div>
 
+          {/* Optional compact text + book photo row */}
+          <div className="flex w-full items-center gap-2 pt-1">
+            <input
+              type="text"
+              value={input}
+              disabled={isThinking}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void sendMessage(input);
+              }}
+              placeholder="Or type your answer here..."
+              className="flex-1 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-2.5 text-sm text-[var(--bg-ink)] placeholder:text-[var(--bg-muted)] disabled:opacity-60"
+            />
+            <label
+              title="Show textbook page photo"
+              className="grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-2xl border border-[#E65100]/35 bg-[var(--bg-marigold-container)] text-[#E65100]"
+            >
+              <Camera className="h-4 w-4" aria-hidden="true" />
+              <input
+                type="file"
+                accept="image/*"
+                disabled={isThinking}
+                onChange={handleInlinePhoto}
+                className="hidden"
+              />
+            </label>
             <button
               type="button"
               disabled={!input.trim() || isThinking}
               onClick={() => void sendMessage(input)}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white transition-colors disabled:opacity-50 cursor-pointer"
+              aria-label="Send message"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[#E65100] text-white transition-colors disabled:opacity-45 cursor-pointer"
             >
               {isThinking ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <Send className="h-4 w-4" aria-hidden="true" />
               )}
-              <span>{isThinking ? 'Sending...' : 'Send'}</span>
             </button>
           </div>
         </div>
@@ -361,13 +650,20 @@ export function LiveVoiceView({
   );
 }
 
-/* ==================== 2. TAKE A TEXTBOOK PHOTO ==================== */
+/* ==================== 2. TAKE A TEXTBOOK PHOTO (Exact TextbookCameraScreen.kt) ==================== */
 export function TextbookPhotoView({
   profile,
   language,
   board,
   isLoadingSpeech,
+  isListening,
+  isTranscribing,
+  sttSupported,
+  recognitionError,
+  onClearRecognitionError,
   onSpeak,
+  onStartListening,
+  onStopListening,
   onSaveLesson,
   onBack,
 }: {
@@ -375,22 +671,50 @@ export function TextbookPhotoView({
   language: BoliLanguage;
   board: EducationBoard;
   isLoadingSpeech: boolean;
+  isListening: boolean;
+  isTranscribing: boolean;
+  sttSupported: boolean;
+  recognitionError: string | null;
+  onClearRecognitionError: () => void;
   onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
-  onSaveLesson: (title: string, spokenText: string) => void;
+  onStartListening: (onFinal: (spoken: string) => void) => void;
+  onStopListening: () => void;
+  onSaveLesson: (title: string, spokenText: string, storyText?: string) => void;
   onBack: () => void;
 }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [imageMimeType, setImageMimeType] = useState<string>('image/jpeg');
+  const [rotationDeg, setRotationDeg] = useState(0);
   const [topic, setTopic] = useState('');
-  const [explanation, setExplanation] = useState('');
+  const [result, setResult] = useState<TextbookAnalysisResult | null>(null);
+  const [activeTab, setActiveTab] = useState<0 | 1 | 2>(0);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+
+  // Google Search Study Info (Priority #1 in TextbookCameraScreen.kt)
+  const [studyInfo, setStudyInfo] = useState<StudyInfoResult | null>(null);
+  const [isLoadingStudyInfo, setIsLoadingStudyInfo] = useState(false);
+
+  // Quiz tab oral answer evaluation
+  const [activeQuizIdx, setActiveQuizIdx] = useState<number | null>(null);
+  const [typedQuizAnswers, setTypedQuizAnswers] = useState<Record<number, string>>({});
+  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [evalFeedback, setEvalFeedback] = useState<{
+    questionIdx: number;
+    result: string;
+    feedback: string;
+    gentleExplanation: string;
+  } | null>(null);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setApiError(null);
+    setRotationDeg(0);
+    setResult(null);
+    setStudyInfo(null);
+    setEvalFeedback(null);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -404,6 +728,33 @@ export function TextbookPhotoView({
     reader.readAsDataURL(file);
   };
 
+  const fetchStudyInfo = async (detectedTopic: string) => {
+    setIsLoadingStudyInfo(true);
+    try {
+      const resp = await fetch('/api/textbook/study-info', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          topic: detectedTopic,
+          classLevel: profile.classLevel,
+          boardName: board.fullName,
+          languageName: language.englishName,
+          languageNative: language.nativeName,
+        }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {studyInfo?: StudyInfoResult};
+        if (data.studyInfo) {
+          setStudyInfo(data.studyInfo);
+        }
+      }
+    } catch {
+      // Optional enrichment; main lesson stays intact
+    } finally {
+      setIsLoadingStudyInfo(false);
+    }
+  };
+
   const handleExplain = async () => {
     if (isAnalyzing) return;
     const cleanTopic = topic.trim();
@@ -414,8 +765,10 @@ export function TextbookPhotoView({
 
     setApiError(null);
     setIsAnalyzing(true);
-    const label =
-      cleanTopic || (language.code === 'mr' ? 'पुस्तकाचे पान' : 'Textbook Page Lesson');
+    setResult(null);
+    setStudyInfo(null);
+    setEvalFeedback(null);
+    setActiveTab(0);
 
     try {
       const resp = await fetch('/api/textbook', {
@@ -430,18 +783,26 @@ export function TextbookPhotoView({
           boardName: board.fullName,
           languageName: language.englishName,
           languageNative: language.nativeName,
+          languageCode: language.code,
         }),
       });
 
-      const data = (await resp.json()) as {explanation?: string; error?: string};
-      if (!resp.ok || !data.explanation) {
+      const data = (await resp.json()) as {result?: TextbookAnalysisResult; error?: string};
+      if (!resp.ok || !data.result) {
         throw new Error(data.error || 'Could not analyze the textbook page.');
       }
 
-      const text = data.explanation.trim();
-      setExplanation(text);
-      onSpeak(text, language.bcp47, language.englishName);
-      onSaveLesson(label, text);
+      const parsed = data.result;
+      setResult(parsed);
+
+      if (parsed.imageReadable) {
+        const voiceOver = [parsed.spokenGreeting, parsed.howToSayIt, parsed.explanation]
+          .filter(Boolean)
+          .join(' ');
+        onSpeak(voiceOver, language.bcp47, language.englishName);
+        onSaveLesson(parsed.detectedTopic || cleanTopic || 'Textbook Lesson', voiceOver, parsed.story);
+        void fetchStudyInfo(parsed.detectedTopic || cleanTopic);
+      }
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Unable to explain textbook page.');
     } finally {
@@ -449,38 +810,96 @@ export function TextbookPhotoView({
     }
   };
 
+  const evaluateQuizAnswer = async (questionIdx: number, question: string, answer: string) => {
+    const cleanAns = answer.trim();
+    if (!cleanAns || isEvaluating) return;
+    setIsEvaluating(true);
+    setActiveQuizIdx(questionIdx);
+    setApiError(null);
+
+    try {
+      const resp = await fetch('/api/textbook/evaluate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          question,
+          answer: cleanAns,
+          contextSummary: result?.extractedTextSummary || result?.explanation || topic,
+          classLevel: profile.classLevel,
+          languageName: language.englishName,
+          languageNative: language.nativeName,
+        }),
+      });
+      const data = (await resp.json()) as {
+        evaluation?: {result: string; feedback: string; gentleExplanation: string};
+        error?: string;
+      };
+      if (!resp.ok || !data.evaluation) {
+        throw new Error(data.error || 'Could not check your answer.');
+      }
+      setEvalFeedback({
+        questionIdx,
+        ...data.evaluation,
+      });
+      onSpeak(
+        `${data.evaluation.feedback} ${data.evaluation.gentleExplanation}`,
+        language.bcp47,
+        language.englishName,
+      );
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to check your answer.');
+    } finally {
+      setIsEvaluating(false);
+    }
+  };
+
+  const detectedLang = result ? findLanguageByCode(result.detectedLanguageCode) : language;
+
   return (
     <div className="flex flex-1 flex-col">
-      <SubScreenHeader title="Take a Textbook Photo" onBack={onBack} />
+      <SubScreenHeader
+        title="Textbook Photo Lesson"
+        subtitle={`Class ${profile.classLevel} • ${board.shortName}`}
+        onBack={onBack}
+      />
 
       <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
         <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-          <img
-            src={previewUrl || '/src/assets/images/story_banner.jpg'}
-            alt="Textbook learning illustration"
-            referrerPolicy="no-referrer"
-            className="h-40 w-full rounded-2xl border border-[var(--bg-border)] object-cover"
-          />
+          <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-2xl border border-[var(--bg-border)] bg-black/5">
+            <img
+              src={previewUrl || '/src/assets/images/story_banner.jpg'}
+              alt="Textbook page preview"
+              referrerPolicy="no-referrer"
+              style={{transform: `rotate(${rotationDeg}deg)`}}
+              className="h-full w-full object-contain transition-transform duration-200"
+            />
+          </div>
 
-          <div>
-            <h3 className="font-display text-lg font-bold text-[var(--bg-ink)]">
-              Upload a Book Page or Poem
-            </h3>
-            <p className="text-xs text-[var(--bg-muted)]">
-              Voice-over synced to Class {profile.classLevel} • {board.shortName} •{' '}
-              {language.nativeName}
-            </p>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-lg font-bold text-[var(--bg-ink)]">
+                Snap or Upload Book Page
+              </h3>
+              <p className="text-xs text-[var(--bg-muted)]">
+                Class {profile.classLevel} • {board.shortName} • {language.nativeName}
+              </p>
+            </div>
+            {previewUrl && (
+              <button
+                type="button"
+                onClick={() => setRotationDeg((d) => (d + 90) % 360)}
+                className="inline-flex items-center gap-1 rounded-xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3 py-2 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+              >
+                <RotateCw className="h-3.5 w-3.5 text-[#00796B]" aria-hidden="true" />
+                <span>Rotate</span>
+              </button>
+            )}
           </div>
 
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-[#E65100]/50 bg-[var(--bg-marigold-container)]/50 px-4 py-3 text-xs font-extrabold text-[var(--bg-on-marigold-container)]">
             <Upload className="h-4 w-4" aria-hidden="true" />
             <span>{previewUrl ? 'Change Book Photo' : 'Choose or Capture Book Photo'}</span>
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleFileChange}
-              className="hidden"
-            />
+            <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
           </label>
 
           <input
@@ -490,51 +909,312 @@ export function TextbookPhotoView({
             onKeyDown={(e) => {
               if (e.key === 'Enter') void handleExplain();
             }}
-            placeholder="Poem or Chapter name (optional if photo uploaded)"
+            placeholder="Optional: Poem or Chapter name"
             className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
           />
 
           {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            disabled={isAnalyzing}
+            onClick={() => void handleExplain()}
+            className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-[#00796B] px-4 text-sm font-extrabold text-white disabled:opacity-60 cursor-pointer"
+          >
+            {isAnalyzing ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>
+              {isAnalyzing ? 'Reading Textbook...' : `Teach Me in ${language.nativeName}`}
+            </span>
+          </button>
+        </div>
+
+        {/* Unreadable Photo Guidance (TextbookCameraScreen.kt) */}
+        {result && !result.imageReadable && (
+          <div className="flex flex-col gap-2.5 rounded-[22px] border border-amber-500/40 bg-[var(--bg-turmeric-container)] p-4">
+            <div className="flex items-center gap-2 font-display text-base font-bold text-[#E65100]">
+              <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+              <span>Photo is a bit blurry</span>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--bg-on-turmeric-container)]">
+              {result.guidanceIfUnreadable ||
+                'Please hold steady over the page in bright light and upload another clear photo.'}
+            </p>
             <button
               type="button"
-              disabled={isAnalyzing}
-              onClick={() => void handleExplain()}
-              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#E65100] px-3 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer"
+              onClick={() => {
+                setPreviewUrl(null);
+                setImageBase64(null);
+                setResult(null);
+              }}
+              className="self-start rounded-xl bg-[#E65100] px-4 py-2 text-xs font-extrabold text-white cursor-pointer"
             >
-              {isAnalyzing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              <span>{isAnalyzing ? 'Reading Page...' : 'Explain & Voice-Over'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={!explanation || isAnalyzing}
-              onClick={() => onSpeak(explanation, language.bcp47, language.englishName)}
-              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#00796B] px-3 text-xs font-extrabold text-white disabled:opacity-45 cursor-pointer"
-            >
-              {isLoadingSpeech ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-4 w-4" aria-hidden="true" />
-              )}
-              <span>Read Aloud</span>
+              Take Another Photo
             </button>
           </div>
+        )}
 
-          {explanation && (
-            <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3.5 text-sm leading-relaxed text-[var(--bg-on-banyan-container)]">
-              {explanation}
+        {/* Voice-Over + Google Study Info + 3-Tab Explain/Story/Quiz */}
+        {result && result.imageReadable && (
+          <>
+            {/* VOICE-OVER Card */}
+            <div className="flex flex-col gap-2.5 rounded-[22px] border border-[#E65100]/30 bg-[var(--bg-marigold-container)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#E65100]">
+                    VOICE-OVER • {detectedLang.nativeName} • {result.contentType}
+                  </div>
+                  <h4 className="font-display text-base font-bold text-[#4A1900]">
+                    {howToReciteHeading(detectedLang, result.contentType)}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSpeak(
+                      `${result.howToSayIt} ${result.explanation}`.trim(),
+                      language.bcp47,
+                      language.englishName,
+                    )
+                  }
+                  className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl bg-[#E65100] px-3.5 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  {isLoadingSpeech ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span>Listen</span>
+                </button>
+              </div>
+              {result.howToSayIt && (
+                <p className="text-xs leading-relaxed font-semibold text-[#4A1900]">
+                  {result.howToSayIt}
+                </p>
+              )}
             </div>
-          )}
-        </div>
+
+            {/* Priority #1: Google Study Info (Class + Board) */}
+            {isLoadingStudyInfo && (
+              <div className="flex items-center gap-2.5 rounded-2xl bg-[var(--bg-peacock-container)] px-4 py-3 text-xs font-bold text-[#00796B]">
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+                <span>
+                  Searching Google Study Info for Class {profile.classLevel} ({board.shortName})...
+                </span>
+              </div>
+            )}
+
+            {studyInfo && !isLoadingStudyInfo && (
+              <div className="flex flex-col gap-2 rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4">
+                <div className="text-xs font-extrabold text-[#8E24AA]">
+                  Google Study Info (Class {profile.classLevel} • {board.shortName})
+                </div>
+                {studyInfo.studySummary && (
+                  <p className="text-xs leading-relaxed text-[var(--bg-ink)]">
+                    {studyInfo.studySummary}
+                  </p>
+                )}
+                {studyInfo.sources.length > 0 && (
+                  <div className="mt-1 flex flex-col gap-1.5">
+                    {studyInfo.sources.map((src) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3 py-2 text-xs font-bold text-[#00796B] hover:bg-[var(--bg-peacock-container)]"
+                      >
+                        <span className="truncate">{src.title}</span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 3-Tab Card: Explain | Story | Quiz (matches TextbookCameraScreen.kt) */}
+            <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="truncate font-display text-lg font-bold text-[var(--bg-ink)]">
+                  {result.detectedTopic}
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Listen to active tab"
+                  onClick={() => {
+                    const spoken =
+                      activeTab === 1
+                        ? result.story
+                        : activeTab === 2
+                          ? result.quizQuestions[0] || ''
+                          : `${result.spokenGreeting} ${result.explanation}`;
+                    onSpeak(spoken, language.bcp47, language.englishName);
+                  }}
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[#E65100] hover:bg-[#FFE5CC]/60 cursor-pointer"
+                >
+                  <Volume2 className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-[var(--bg-cream)] p-1">
+                {(['Explain', 'Story', 'Quiz'] as const).map((label, idx) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setActiveTab(idx as 0 | 1 | 2)}
+                    className={`rounded-xl py-2 text-xs font-extrabold transition-colors cursor-pointer ${
+                      activeTab === idx
+                        ? 'bg-[#E65100] text-white shadow-xs'
+                        : 'text-[var(--bg-muted)] hover:text-[var(--bg-ink)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {activeTab === 0 && (
+                <div className="flex flex-col gap-2.5">
+                  {result.spokenGreeting && (
+                    <p className="font-display text-base font-bold text-[#E65100]">
+                      {result.spokenGreeting}
+                    </p>
+                  )}
+                  <p className="text-sm leading-relaxed text-[var(--bg-ink)]">
+                    {result.explanation}
+                  </p>
+                  {result.extractedTextSummary && (
+                    <div className="rounded-2xl bg-[var(--bg-surface-variant)] p-3 text-xs leading-relaxed text-[var(--bg-ink)]">
+                      <strong>Page Summary:</strong> {result.extractedTextSummary}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 1 && (
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm leading-relaxed text-[var(--bg-ink)]">{result.story}</p>
+                  <button
+                    type="button"
+                    onClick={() => onSpeak(result.story, language.bcp47, language.englishName)}
+                    className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-[#FF6F00] px-4 text-xs font-extrabold text-white cursor-pointer"
+                  >
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Narrate This Story</span>
+                  </button>
+                </div>
+              )}
+
+              {activeTab === 2 && (
+                <div className="flex flex-col gap-3">
+                  {recognitionError && (
+                    <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
+                  )}
+                  {result.quizQuestions.map((q, idx) => (
+                    <div
+                      key={idx}
+                      className="flex flex-col gap-2 rounded-2xl bg-[var(--bg-peacock-container)]/55 p-3.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-sm font-bold text-[var(--bg-ink)]">
+                          Q{idx + 1}. {q}
+                        </p>
+                        <button
+                          type="button"
+                          aria-label="Read question"
+                          onClick={() => onSpeak(q, language.bcp47, language.englishName)}
+                          className="shrink-0 rounded-full p-1 text-[#00796B] hover:bg-black/5 cursor-pointer"
+                        >
+                          <Volume2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={typedQuizAnswers[idx] || ''}
+                          onChange={(e) =>
+                            setTypedQuizAnswers((prev) => ({...prev, [idx]: e.target.value}))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              void evaluateQuizAnswer(idx, q, typedQuizAnswers[idx] || '');
+                            }
+                          }}
+                          placeholder="Type or speak your answer..."
+                          className="flex-1 rounded-xl border border-[#00796B]/30 bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--bg-ink)]"
+                        />
+                        {sttSupported && (
+                          <button
+                            type="button"
+                            disabled={isTranscribing || isEvaluating}
+                            onClick={() => {
+                              if (isListening) {
+                                onStopListening();
+                              } else {
+                                setActiveQuizIdx(idx);
+                                onStartListening((ans) => {
+                                  setTypedQuizAnswers((prev) => ({...prev, [idx]: ans}));
+                                  void evaluateQuizAnswer(idx, q, ans);
+                                });
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-extrabold text-white cursor-pointer ${
+                              isListening && activeQuizIdx === idx ? 'bg-[#C62828]' : 'bg-[#00796B]'
+                            }`}
+                          >
+                            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {isListening && activeQuizIdx === idx ? 'Stop' : 'Speak'}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!(typedQuizAnswers[idx] || '').trim() || isEvaluating}
+                          onClick={() =>
+                            void evaluateQuizAnswer(idx, q, typedQuizAnswers[idx] || '')
+                          }
+                          className="rounded-xl bg-[#E65100] px-3 py-2 text-xs font-extrabold text-white disabled:opacity-45 cursor-pointer"
+                        >
+                          Check
+                        </button>
+                      </div>
+                      {isEvaluating && activeQuizIdx === idx && (
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#00796B]">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <span>Checking your answer...</span>
+                        </div>
+                      )}
+                      {evalFeedback && evalFeedback.questionIdx === idx && (
+                        <div className="rounded-xl bg-[var(--bg-banyan-container)] p-2.5 text-xs text-[var(--bg-on-banyan-container)]">
+                          <div className="font-extrabold text-[#2E7D32]">
+                            {evalFeedback.result} • {evalFeedback.feedback}
+                          </div>
+                          {evalFeedback.gentleExplanation && (
+                            <p className="mt-1">{evalFeedback.gentleExplanation}</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
 }
 
-/* ==================== 3. MY TEXTBOOKS (OFFLINE LIBRARY) ==================== */
+/* ==================== 3. MY TEXTBOOKS (Exact TextbookLibraryScreen.kt) ==================== */
 export function MyTextbooksView({
   profile,
+  language,
   board,
   chapters,
   isListening,
@@ -543,13 +1223,17 @@ export function MyTextbooksView({
   recognitionError,
   onClearRecognitionError,
   onToggleDownload,
+  onDownloadAll,
+  onDiscoverChapters,
   onSpeakChapter,
   onQuizChapter,
+  onAskLiveTeacherAboutQuery,
   onStartVoiceSearch,
   onStopVoiceSearch,
   onBack,
 }: {
   profile: StudentProfile;
+  language: BoliLanguage;
   board: EducationBoard;
   chapters: TextbookChapter[];
   isListening: boolean;
@@ -558,13 +1242,33 @@ export function MyTextbooksView({
   recognitionError: string | null;
   onClearRecognitionError: () => void;
   onToggleDownload: (id: string) => void;
+  onDownloadAll: () => void;
+  onDiscoverChapters: () => Promise<void>;
   onSpeakChapter: (chapter: TextbookChapter) => void;
   onQuizChapter: (chapter: TextbookChapter) => void;
+  onAskLiveTeacherAboutQuery: (query: string) => void;
   onStartVoiceSearch: (onQuery: (q: string) => void) => void;
   onStopVoiceSearch: () => void;
   onBack: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const [isDiscovering, setIsDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+
+  const handleDiscover = async () => {
+    if (isDiscovering) return;
+    setDiscoverError(null);
+    setIsDiscovering(true);
+    try {
+      await onDiscoverChapters();
+    } catch (err) {
+      setDiscoverError(
+        err instanceof Error ? err.message : 'Unable to discover board textbooks right now.',
+      );
+    } finally {
+      setIsDiscovering(false);
+    }
+  };
 
   const filtered = chapters.filter((ch) => {
     const q = query.trim().toLowerCase();
@@ -577,20 +1281,49 @@ export function MyTextbooksView({
     );
   });
 
+  const allDownloaded = chapters.length > 0 && chapters.every((c) => c.downloaded);
+
   return (
     <div className="flex flex-1 flex-col">
-      <SubScreenHeader title="My Textbooks" onBack={onBack} />
+      <SubScreenHeader
+        title="My Textbooks"
+        subtitle={`Class ${profile.classLevel} • ${board.shortName} (${language.nativeName})`}
+        onBack={onBack}
+        rightSlot={
+          <button
+            type="button"
+            disabled={isDiscovering}
+            onClick={() => void handleDiscover()}
+            aria-label={`Refresh Class ${profile.classLevel} books`}
+            title={`Discover Class ${profile.classLevel} ${board.shortName} books`}
+            className="grid h-10 w-10 place-items-center rounded-full text-[#00796B] hover:bg-black/5 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-5 w-5 ${isDiscovering ? 'animate-spin' : ''}`} />
+          </button>
+        }
+      />
 
       <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
         <div className="rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-peacock-container)] p-4">
-          <div className="flex items-center gap-2 font-display text-base font-bold text-[var(--bg-on-peacock-container)]">
-            <BookOpen className="h-5 w-5" aria-hidden="true" />
-            <span>
-              Class {profile.classLevel} • {board.shortName}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-display text-base font-bold text-[var(--bg-on-peacock-container)]">
+              <BookOpen className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>
+                Class {profile.classLevel} • {board.shortName}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={allDownloaded}
+              onClick={onDownloadAll}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#00796B] px-2.5 py-1 text-[11px] font-extrabold text-white disabled:opacity-50 cursor-pointer"
+            >
+              <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{allDownloaded ? 'All Offline' : 'Save All'}</span>
+            </button>
           </div>
           <p className="mt-1 text-xs text-[var(--bg-on-peacock-container)]/80">
-            Search poems or stories by typing or speaking, listen offline, or jump straight into a quiz.
+            Search poems or stories by typing or speaking, discover {board.authority} chapters, listen offline, or play a quiz.
           </p>
           <div className="mt-3 flex gap-2">
             <input
@@ -622,8 +1355,28 @@ export function MyTextbooksView({
               </button>
             )}
           </div>
+          <button
+            type="button"
+            disabled={isDiscovering}
+            onClick={() => void handleDiscover()}
+            className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#00796B]/35 bg-[var(--bg-surface)] px-3 py-2 text-xs font-extrabold text-[#00796B] disabled:opacity-55 cursor-pointer"
+          >
+            {isDiscovering ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {isDiscovering
+                ? `Finding Class ${profile.classLevel} ${board.shortName} Chapters...`
+                : `Load Class ${profile.classLevel} (${board.shortName}) Chapters`}
+            </span>
+          </button>
         </div>
 
+        {discoverError && (
+          <InlineAlert message={discoverError} onDismiss={() => setDiscoverError(null)} />
+        )}
         {recognitionError && (
           <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
         )}
@@ -632,15 +1385,24 @@ export function MyTextbooksView({
           {filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-2.5 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-6 text-center">
               <p className="text-sm font-bold text-[var(--bg-ink)]">
-                No chapters matched &ldquo;{query}&rdquo;
+                No offline chapters matched &ldquo;{query}&rdquo;
               </p>
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="rounded-xl bg-[#00796B] px-4 py-2 text-xs font-extrabold text-white cursor-pointer"
-              >
-                Show All Chapters
-              </button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onAskLiveTeacherAboutQuery(query)}
+                  className="rounded-xl bg-[#E65100] px-4 py-2 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  Ask Live Teacher about &ldquo;{query}&rdquo;
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="rounded-xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-4 py-2 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                >
+                  Show All
+                </button>
+              </div>
             </div>
           ) : (
             filtered.map((ch) => (
@@ -699,7 +1461,7 @@ export function MyTextbooksView({
   );
 }
 
-/* ==================== 4. PLAY A QUIZ (AUDIO-VISUAL VOICE QUIZ) ==================== */
+/* ==================== 4. PLAY A QUIZ (Exact VoiceQuizScreen.kt) ==================== */
 export function VoiceQuizView({
   profile,
   language,
@@ -716,6 +1478,7 @@ export function VoiceQuizView({
   onStartListening,
   onStopListening,
   onAwardStars,
+  onSaveQuizAttempt,
   onBack,
 }: {
   profile: StudentProfile;
@@ -733,15 +1496,33 @@ export function VoiceQuizView({
   onStartListening: (onFinal: (spoken: string) => void) => void;
   onStopListening: () => void;
   onAwardStars: (delta: number) => void;
+  onSaveQuizAttempt: (attempt: Omit<QuizAttemptRecord, 'id' | 'completedAt'>) => void;
   onBack: () => void;
 }) {
+  const [selectedSubject, setSelectedSubject] = useState(QUIZ_SUBJECTS[0]);
   const [topic, setTopic] = useState(initialTopic || 'Plants & Nature');
+  const [difficulty, setDifficulty] = useState<QuizDifficulty>('EASY');
+
+  // Book Photo Story/Poem Quiz state (matches VoiceQuizScreen.kt!)
+  const [bookPhotoPreview, setBookPhotoPreview] = useState<string | null>(null);
+  const [bookPhotoBase64, setBookPhotoBase64] = useState<string | null>(null);
+  const [bookPhotoMime, setBookPhotoMime] = useState<string>('image/jpeg');
+  const [bookPhotoRotation, setBookPhotoRotation] = useState(0);
+
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+  const [storyRecap, setStoryRecap] = useState('');
+  const [recapContentType, setRecapContentType] = useState('LESSON');
+  const [showRecap, setShowRecap] = useState(false);
+  const [activeQuizTopic, setActiveQuizTopic] = useState('');
+
   const [index, setIndex] = useState(0);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [score, setScore] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [missedQuestions, setMissedQuestions] = useState<QuizQuestion[]>([]);
   const [completed, setCompleted] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generatingFromPhoto, setGeneratingFromPhoto] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [heardAnswer, setHeardAnswer] = useState<string | null>(null);
 
@@ -759,23 +1540,50 @@ export function VoiceQuizView({
     onSpeak(full, language.bcp47, language.englishName);
   };
 
-  const handleStart = async () => {
+  const handleBookPhotoSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setApiError(null);
+    setBookPhotoRotation(0);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setBookPhotoPreview(reader.result);
+        const comma = reader.result.indexOf(',');
+        setBookPhotoBase64(comma >= 0 ? reader.result.slice(comma + 1) : null);
+        setBookPhotoMime(file.type || 'image/jpeg');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const startQuiz = async (fromPhoto: boolean) => {
     if (isGenerating) return;
+    if (fromPhoto && !bookPhotoBase64) return;
     const cleanTopic = topic.trim() || 'Plants & Nature';
+
     setApiError(null);
     setHeardAnswer(null);
     onClearRecognitionError();
     setIsGenerating(true);
+    setGeneratingFromPhoto(fromPhoto);
     setCompleted(false);
     setScore(0);
+    setStreak(0);
+    setMissedQuestions([]);
     setSelectedIdx(null);
+    setShowRecap(false);
 
     try {
       const resp = await fetch('/api/quiz', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
+          subject: selectedSubject,
           topic: cleanTopic,
+          difficulty,
+          imageBase64: fromPhoto ? bookPhotoBase64 : null,
+          mimeType: fromPhoto ? bookPhotoMime : 'image/jpeg',
           classLevel: profile.classLevel,
           boardName: board.fullName,
           languageName: language.englishName,
@@ -783,12 +1591,21 @@ export function VoiceQuizView({
         }),
       });
 
-      const data = (await resp.json()) as {questions?: QuizQuestion[]; error?: string};
+      const data = (await resp.json()) as {
+        detectedTopic?: string;
+        contentType?: string;
+        storyOrPoemRecap?: string;
+        questions?: QuizQuestion[];
+        error?: string;
+      };
       if (!resp.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
         throw new Error(data.error || 'Unable to generate quiz questions right now.');
       }
 
       setQuestions(data.questions);
+      setActiveQuizTopic(data.detectedTopic || cleanTopic);
+      setStoryRecap(data.storyOrPoemRecap || '');
+      setRecapContentType(data.contentType || 'LESSON');
       setIndex(0);
       setSelectedIdx(null);
       speakQuestionAndOptions(data.questions[0]);
@@ -796,6 +1613,7 @@ export function VoiceQuizView({
       setApiError(err instanceof Error ? err.message : 'Unable to start quiz.');
     } finally {
       setIsGenerating(false);
+      setGeneratingFromPhoto(false);
     }
   };
 
@@ -805,9 +1623,12 @@ export function VoiceQuizView({
     const isCorrect = optIdx === current.correctIndex;
     if (isCorrect) {
       setScore((prev) => prev + 1);
+      setStreak((prev) => prev + 1);
       onAwardStars(2);
       onSpeak(`${language.praise} ${current.explanation}`, language.bcp47, language.englishName);
     } else {
+      setStreak(0);
+      setMissedQuestions((prev) => [...prev, current]);
       onSpeak(
         `${language.encouragement} ${current.explanation}`,
         language.bcp47,
@@ -867,6 +1688,13 @@ export function VoiceQuizView({
       speakQuestionAndOptions(questions[next]);
     } else {
       setCompleted(true);
+      onSaveQuizAttempt({
+        subject: selectedSubject,
+        topic: activeQuizTopic || topic,
+        difficulty,
+        correctCount: score,
+        totalQuestions: questions.length,
+      });
       onSpeak(
         `${language.praise} ${profile.childName}! You got ${score} out of ${questions.length} right!`,
         language.bcp47,
@@ -875,10 +1703,24 @@ export function VoiceQuizView({
     }
   };
 
+  const handleRetryMissed = () => {
+    if (missedQuestions.length === 0) return;
+    const retrySet = [...missedQuestions];
+    setQuestions(retrySet);
+    setIndex(0);
+    setScore(0);
+    setStreak(0);
+    setMissedQuestions([]);
+    setSelectedIdx(null);
+    setCompleted(false);
+    speakQuestionAndOptions(retrySet[0]);
+  };
+
   return (
     <div className="flex flex-1 flex-col">
       <SubScreenHeader
         title="Play a Quiz"
+        subtitle={`Class ${profile.classLevel} • ${board.shortName}`}
         onBack={onBack}
         rightSlot={
           <div className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-[var(--bg-turmeric-container)] px-2.5 py-1 font-display text-sm font-bold text-[var(--bg-on-turmeric-container)] tabular-nums">
@@ -889,6 +1731,87 @@ export function VoiceQuizView({
       />
 
       <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
+        {/* Book Photo Story/Poem Quiz Card (matches VoiceQuizScreen.kt!) */}
+        {!current && !completed && (
+          <div className="flex flex-col gap-3 rounded-[24px] border border-[#8E24AA]/25 bg-[var(--bg-surface)] p-4">
+            <div
+              className="rounded-2xl p-3.5 text-white"
+              style={{
+                background: 'linear-gradient(135deg, #8E24AA 0%, #AB47BC 100%)',
+              }}
+            >
+              <h3 className="font-display text-base font-bold">
+                Snap Your Story or Poem Page!
+              </h3>
+              <p className="mt-0.5 text-xs text-white/90">
+                Upload today&apos;s school page — Boli-Guru turns it into a fun 5-question game!
+              </p>
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-[#8E24AA]/45 bg-[var(--bg-berry-container)]/60 px-4 py-3 text-xs font-extrabold text-[var(--bg-on-berry-container)]">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              <span>{bookPhotoPreview ? 'Change Book Photo' : 'Upload Book Page Photo'}</span>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleBookPhotoSelect}
+                className="hidden"
+              />
+            </label>
+
+            {bookPhotoPreview && (
+              <>
+                <div className="relative flex h-40 w-full items-center justify-center overflow-hidden rounded-2xl bg-black/5">
+                  <img
+                    src={bookPhotoPreview}
+                    alt="Selected book page for quiz"
+                    style={{transform: `rotate(${bookPhotoRotation}deg)`}}
+                    className="h-full w-full object-contain transition-transform"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Remove photo"
+                    onClick={() => {
+                      setBookPhotoPreview(null);
+                      setBookPhotoBase64(null);
+                    }}
+                    className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBookPhotoRotation((r) => (r + 90) % 360)}
+                    className="inline-flex min-h-[46px] items-center justify-center rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 text-xs font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                  >
+                    <RotateCw className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => void startQuiz(true)}
+                    className="inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#8E24AA] px-4 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer"
+                  >
+                    {isGenerating && generatingFromPhoto ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    <span>
+                      {isGenerating && generatingFromPhoto
+                        ? 'Reading Story/Poem...'
+                        : 'Make Quiz from Book!'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Topic & Difficulty Quiz Setup Card */}
         <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
           <div className="flex items-center gap-3">
             <div
@@ -908,9 +1831,27 @@ export function VoiceQuizView({
                 Audio-Visual Quiz
               </h3>
               <p className="text-xs text-[var(--bg-muted)]">
-                Class {profile.classLevel} • {board.shortName} • {language.nativeName}
+                5 Questions • Tap or Speak • {language.nativeName}
               </p>
             </div>
+          </div>
+
+          {/* Subject Chips */}
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+            {QUIZ_SUBJECTS.map((subj) => (
+              <button
+                key={subj}
+                type="button"
+                onClick={() => setSelectedSubject(subj)}
+                className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-extrabold cursor-pointer ${
+                  selectedSubject === subj
+                    ? 'border-[#8E24AA] bg-[var(--bg-berry-container)] text-[#8E24AA]'
+                    : 'border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-muted)]'
+                }`}
+              >
+                {subj}
+              </button>
+            ))}
           </div>
 
           <input
@@ -919,11 +1860,35 @@ export function VoiceQuizView({
             disabled={isGenerating}
             onChange={(e) => setTopic(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void handleStart();
+              if (e.key === 'Enter') void startQuiz(false);
             }}
             placeholder="Book story or poem topic"
             className="w-full rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] px-3.5 py-3 text-sm text-[var(--bg-ink)]"
           />
+
+          {/* Difficulty Selector (Easy / Medium / Challenging — matches VoiceQuizScreen.kt) */}
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                {id: 'EASY', label: 'Easy'},
+                {id: 'MEDIUM', label: 'Medium'},
+                {id: 'CHALLENGING', label: 'Challenging'},
+              ] as const
+            ).map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => setDifficulty(d.id)}
+                className={`rounded-xl border py-2 text-xs font-extrabold cursor-pointer ${
+                  difficulty === d.id
+                    ? 'border-[#E65100] bg-[#E65100] text-white'
+                    : 'border-[var(--bg-border)] bg-[var(--bg-cream)] text-[var(--bg-ink)]'
+                }`}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
 
           {apiError && <InlineAlert message={apiError} onDismiss={() => setApiError(null)} />}
 
@@ -931,12 +1896,14 @@ export function VoiceQuizView({
             <button
               type="button"
               disabled={isGenerating}
-              onClick={() => void handleStart()}
+              onClick={() => void startQuiz(false)}
               className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl bg-[#8E24AA] px-3 text-sm font-extrabold text-white disabled:opacity-60 cursor-pointer"
             >
-              {isGenerating && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              {isGenerating && !generatingFromPhoto && (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              )}
               <span>
-                {isGenerating
+                {isGenerating && !generatingFromPhoto
                   ? 'Creating Quiz...'
                   : questions.length > 0
                     ? 'New Quiz'
@@ -963,6 +1930,7 @@ export function VoiceQuizView({
           <InlineAlert message={recognitionError} onDismiss={onClearRecognitionError} />
         )}
 
+        {/* Completion Celebration Card + Retry Missed Questions */}
         {completed && questions.length > 0 && (
           <div className="flex flex-col items-center gap-3 rounded-[24px] border border-amber-500/35 bg-[var(--bg-turmeric-container)] p-5 text-center">
             <div className="grid h-14 w-14 place-items-center rounded-full bg-amber-500 text-white shadow-sm">
@@ -974,48 +1942,118 @@ export function VoiceQuizView({
             <p className="text-sm font-bold text-[var(--bg-on-turmeric-container)] tabular-nums">
               Score: {score} / {questions.length} Correct • +{score * 2} Stars Earned
             </p>
-            <button
-              type="button"
-              onClick={() => void handleStart()}
-              className="mt-1 min-h-[46px] rounded-2xl bg-[#8E24AA] px-6 text-sm font-extrabold text-white cursor-pointer"
-            >
-              Play Again
-            </button>
+            <div className="mt-1 flex flex-wrap justify-center gap-2">
+              {missedQuestions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRetryMissed}
+                  className="min-h-[44px] rounded-2xl bg-[#00796B] px-5 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  Retry {missedQuestions.length} Missed
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void startQuiz(false)}
+                className="min-h-[44px] rounded-2xl bg-[#8E24AA] px-5 text-xs font-extrabold text-white cursor-pointer"
+              >
+                Play Again
+              </button>
+            </div>
           </div>
         )}
 
+        {/* Active Quiz Question Stage */}
         {current && (
           <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-            <div className="flex items-center justify-between text-xs font-extrabold text-[#8E24AA] tabular-nums">
+            {/* Step Header + Streak Badge */}
+            <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-[#8E24AA] tabular-nums">
               <span>
                 Question {index + 1} of {questions.length}
               </span>
-              {sttSupported && selectedIdx === null && (
-                <button
-                  type="button"
-                  disabled={isTranscribing}
-                  onClick={() =>
-                    isListening ? onStopListening() : onStartListening(handleVoiceAnswer)
-                  }
-                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer ${
-                    isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
-                  }`}
-                >
-                  {isTranscribing ? (
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Mic className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  <span>
-                    {isTranscribing
-                      ? 'Checking...'
-                      : isListening
-                        ? 'Listening...'
-                        : 'Speak Answer'}
+              <div className="flex items-center gap-1.5">
+                {streak >= 2 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-marigold-container)] px-2.5 py-0.5 text-[11px] font-extrabold text-[#E65100]">
+                    <Flame className="h-3 w-3" aria-hidden="true" />
+                    {streak} Streak!
                   </span>
-                </button>
-              )}
+                )}
+                {sttSupported && selectedIdx === null && (
+                  <button
+                    type="button"
+                    disabled={isTranscribing}
+                    onClick={() =>
+                      isListening ? onStopListening() : onStartListening(handleVoiceAnswer)
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer ${
+                      isListening ? 'bg-[#C62828]' : 'bg-[#00796B]'
+                    }`}
+                  >
+                    {isTranscribing ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Mic className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isTranscribing
+                        ? 'Checking...'
+                        : isListening
+                          ? 'Listening...'
+                          : 'Speak Answer'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* Colorful Question Step Dots (matches VoiceQuizScreen.kt) */}
+            <div className="flex gap-1.5">
+              {questions.map((qItem, idx) => (
+                <div
+                  key={qItem.id}
+                  className={`h-2 flex-1 rounded-full transition-colors ${
+                    idx < index
+                      ? 'bg-[#2E7D32]'
+                      : idx === index
+                        ? 'bg-[#8E24AA]'
+                        : 'bg-[var(--bg-border)]'
+                  }`}
+                />
+              ))}
+            </div>
+
+            {/* Collapsible Story/Poem Recap Bar */}
+            {storyRecap && (
+              <div className="rounded-2xl border border-[#00796B]/30 bg-[var(--bg-peacock-container)]/55 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-extrabold text-[#00796B]">
+                    {recapContentType} Recap • {activeQuizTopic}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Listen to recap"
+                      onClick={() => onSpeak(storyRecap, language.bcp47, language.englishName)}
+                      className="rounded-full p-1 text-[#00796B] hover:bg-black/5 cursor-pointer"
+                    >
+                      <Volume2 className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowRecap((v) => !v)}
+                      className="rounded-full border border-[#00796B]/35 px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#00796B] cursor-pointer"
+                    >
+                      {showRecap ? 'Hide' : 'Read'}
+                    </button>
+                  </div>
+                </div>
+                {showRecap && (
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--bg-ink)]">
+                    {storyRecap}
+                  </p>
+                )}
+              </div>
+            )}
 
             {heardAnswer && selectedIdx === null && (
               <p className="text-[11px] font-semibold text-[var(--bg-muted)]">
@@ -1043,23 +2081,37 @@ export function VoiceQuizView({
                   }
                 }
                 return (
-                  <button
+                  <div
                     key={`${current.id}-${idx}`}
-                    type="button"
-                    onClick={() => handleSelectOption(idx)}
-                    className={`flex min-h-[50px] w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left text-sm font-bold transition-colors cursor-pointer ${stateClass}`}
+                    className={`flex min-h-[52px] w-full items-center gap-1 rounded-2xl border transition-colors ${stateClass}`}
                   >
-                    <span>
-                      <strong className="mr-2 font-display">{letter}.</strong>
-                      {opt}
-                    </span>
-                    {selectedIdx !== null && isCorrect && (
-                      <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[#2E7D32]" />
-                    )}
-                    {selectedIdx !== null && isSelected && !isCorrect && (
-                      <XCircle className="h-4.5 w-4.5 shrink-0 text-[#C62828]" />
-                    )}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectOption(idx)}
+                      className="flex flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm font-bold cursor-pointer"
+                    >
+                      <span>
+                        <strong className="mr-2 font-display">{letter}.</strong>
+                        {opt}
+                      </span>
+                      {selectedIdx !== null && isCorrect && (
+                        <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[#2E7D32]" />
+                      )}
+                      {selectedIdx !== null && isSelected && !isCorrect && (
+                        <XCircle className="h-4.5 w-4.5 shrink-0 text-[#C62828]" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Read option ${letter}`}
+                      onClick={() =>
+                        onSpeak(`Option ${letter}: ${opt}`, language.bcp47, language.englishName)
+                      }
+                      className="mr-1.5 grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#8E24AA] hover:bg-black/5 cursor-pointer"
+                    >
+                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -1085,89 +2137,187 @@ export function VoiceQuizView({
   );
 }
 
-/* ==================== 5. MY LEARNING PROGRESS ==================== */
+/* ==================== 5. MY LEARNING PROGRESS (Exact ProgressAndParentScreens.kt) ==================== */
 export function LearningProgressView({
   profile,
   board,
   lessons,
+  quizAttempts,
   onSpeak,
   onBack,
 }: {
   profile: StudentProfile;
   board: EducationBoard;
   lessons: OfflineLessonRecord[];
+  quizAttempts: QuizAttemptRecord[];
   onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onBack: () => void;
 }) {
+  const [activeTab, setActiveTab] = useState<'activity' | 'offline'>('activity');
+
   return (
     <div className="flex flex-1 flex-col">
-      <SubScreenHeader title="My Learning Progress" onBack={onBack} />
+      <SubScreenHeader
+        title="My Learning Progress"
+        subtitle={`${profile.childName} • Class ${profile.classLevel} (${board.shortName})`}
+        onBack={onBack}
+      />
 
       <div className="flex flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] pb-6 pt-1">
-        <div className="rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-          <h3 className="font-display text-xl font-bold text-[var(--bg-ink)]">
-            {profile.childName}&apos;s Learning Journey
-          </h3>
-          <div className="mt-2.5 rounded-2xl bg-[var(--bg-turmeric-container)] p-3.5 text-sm font-bold text-[var(--bg-on-turmeric-container)] tabular-nums">
-            Class {profile.classLevel} ({board.shortName}) • ⭐ {profile.stars} Stars Earned •{' '}
-            {profile.sessionsCompleted} Sessions Completed
+        {/* Exact 3 Summary Stat Cards from ProgressScreen */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="flex flex-col items-center rounded-[18px] bg-[var(--bg-turmeric-container)] px-2 py-3 text-center">
+            <span className="font-display text-lg font-bold text-[#92400E] tabular-nums">
+              {profile.stars} ⭐
+            </span>
+            <span className="text-[11px] font-bold text-[#92400E]">Stars</span>
+          </div>
+          <div className="flex flex-col items-center rounded-[18px] bg-[var(--bg-peacock-container)] px-2 py-3 text-center">
+            <span className="font-display text-lg font-bold text-[#00796B] tabular-nums">
+              {profile.sessionsCompleted}
+            </span>
+            <span className="text-[11px] font-bold text-[#00796B]">Sessions</span>
+          </div>
+          <div className="flex flex-col items-center rounded-[18px] bg-[var(--bg-banyan-container)] px-2 py-3 text-center">
+            <span className="font-display text-lg font-bold text-[#2E7D32] tabular-nums">
+              {lessons.length}
+            </span>
+            <span className="text-[11px] font-bold text-[#2E7D32]">Offline Pack</span>
           </div>
         </div>
 
-        <div className="rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-          <h3 className="font-display text-base font-bold text-[var(--bg-ink)]">
-            Saved Offline Audio Pack
-          </h3>
-          {lessons.length === 0 ? (
-            <p className="mt-2 text-xs text-[var(--bg-muted)]">
-              Lessons from Talk Live and Textbook Photo are automatically cached here for offline revision.
-            </p>
-          ) : (
-            <div className="mt-3 flex flex-col gap-2.5">
-              {lessons.map((lesson) => {
-                const lessonLang = BOLI_LANGUAGES.find((l) => l.code === lesson.languageCode);
+        {/* 2 Tabs: Recent Activity & Offline Pack */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-surface)] p-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('activity')}
+            className={`rounded-xl py-2.5 text-xs font-extrabold cursor-pointer ${
+              activeTab === 'activity'
+                ? 'bg-[#00796B] text-white'
+                : 'text-[var(--bg-muted)] hover:text-[var(--bg-ink)]'
+            }`}
+          >
+            Recent Activity
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('offline')}
+            className={`rounded-xl py-2.5 text-xs font-extrabold cursor-pointer ${
+              activeTab === 'offline'
+                ? 'bg-[#E65100] text-white'
+                : 'text-[var(--bg-muted)] hover:text-[var(--bg-ink)]'
+            }`}
+          >
+            Offline Pack ({lessons.length})
+          </button>
+        </div>
+
+        {activeTab === 'activity' ? (
+          <div className="flex flex-col gap-2.5">
+            {quizAttempts.map((attempt) => (
+              <div
+                key={attempt.id}
+                className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5"
+              >
+                <div className="flex items-center justify-between text-[11px] font-extrabold">
+                  <span className="text-[#E65100]">Voice Quiz • {attempt.difficulty}</span>
+                  <span className="text-[#2E7D32] tabular-nums">
+                    {attempt.correctCount}/{attempt.totalQuestions} Correct
+                  </span>
+                </div>
+                <div className="mt-1 font-display text-base font-bold text-[var(--bg-ink)]">
+                  {attempt.subject}: {attempt.topic}
+                </div>
+              </div>
+            ))}
+
+            {lessons.map((lesson) => (
+              <div
+                key={`act-${lesson.id}`}
+                className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-3.5"
+              >
+                <div className="flex items-center justify-between text-[11px] font-extrabold">
+                  <span className="text-[#00796B]">
+                    Class {lesson.classLevel} • {lesson.boardShort}
+                  </span>
+                  <span className="text-[#2E7D32]">Completed ✓</span>
+                </div>
+                <div className="mt-1 font-display text-base font-bold text-[var(--bg-ink)]">
+                  {lesson.title}
+                </div>
+                <p className="mt-1 line-clamp-2 text-xs text-[var(--bg-muted)]">
+                  {lesson.spokenText}
+                </p>
+              </div>
+            ))}
+
+            {quizAttempts.length === 0 && lessons.length === 0 && (
+              <div className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5 text-center text-xs text-[var(--bg-muted)]">
+                Talk with Boli-Guru, scan a textbook page, or play a quiz to see your activity here.
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {lessons.length === 0 ? (
+              <div className="rounded-[20px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-5 text-center text-xs text-[var(--bg-muted)]">
+                Lessons from Talk Live and Textbook Photo are automatically cached here for offline revision.
+              </div>
+            ) : (
+              lessons.map((lesson) => {
+                const lessonLang = findLanguageByCode(lesson.languageCode);
                 return (
                   <div
                     key={lesson.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--bg-border)] bg-[var(--bg-cream)] p-3"
+                    className="flex flex-col gap-2 rounded-[22px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4"
                   >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-bold text-[var(--bg-ink)]">
-                        {lesson.title}
-                      </div>
-                      <div className="text-[11px] text-[var(--bg-muted)]">
-                        Class {lesson.classLevel} • {lesson.boardShort}
-                        {lessonLang ? ` • ${lessonLang.nativeName}` : ''}
-                      </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-[#2E7D32]">
+                        Class {lesson.classLevel} • {lesson.boardShort} • {lessonLang.nativeName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSpeak(lesson.spokenText, lessonLang.bcp47, lessonLang.englishName)
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#E65100] px-3 py-1.5 text-xs font-extrabold text-white cursor-pointer"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Listen</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onSpeak(lesson.spokenText, lessonLang?.bcp47, lessonLang?.englishName)
-                      }
-                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#E65100] px-3 py-2 text-xs font-extrabold text-white cursor-pointer"
-                    >
-                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Listen</span>
-                    </button>
+                    <h4 className="font-display text-base font-bold text-[var(--bg-ink)]">
+                      {lesson.title}
+                    </h4>
+                    <p className="text-xs leading-relaxed text-[var(--bg-muted)]">
+                      {lesson.spokenText}
+                    </p>
+                    {lesson.storyText && (
+                      <div className="rounded-xl bg-[var(--bg-turmeric-container)]/65 p-2.5 text-xs text-[var(--bg-on-turmeric-container)]">
+                        <strong>Story:</strong> {lesson.storyText}
+                      </div>
+                    )}
                   </div>
                 );
-              })}
-            </div>
-          )}
-        </div>
+              })
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-/* ==================== 6. PARENT MODE ==================== */
+/* ==================== 6. PARENT MODE (Exact ProgressAndParentScreens.kt) ==================== */
 export function ParentModeView({
   profile,
   language,
+  parentLanguage,
   board,
+  recentTopics,
   toastMessage,
   isLoadingSpeech,
+  onOpenParentLanguagePicker,
   onSpeak,
   onOpenEditDialog,
   onResetAllData,
@@ -1175,9 +2325,12 @@ export function ParentModeView({
 }: {
   profile: StudentProfile;
   language: BoliLanguage;
+  parentLanguage: BoliLanguage;
   board: EducationBoard;
+  recentTopics: string[];
   toastMessage?: string;
   isLoadingSpeech: boolean;
+  onOpenParentLanguagePicker: () => void;
   onSpeak: (text: string, bcp47?: string, languageName?: string) => void;
   onOpenEditDialog: () => void;
   onResetAllData: () => void;
@@ -1188,7 +2341,57 @@ export function ParentModeView({
   const [error, setError] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
 
-  const summary = `${profile.childName} is studying in Class ${profile.classLevel} (${board.fullName}) with ${profile.sessionsCompleted} completed lessons and ${profile.stars} stars earned. Voice explanations, textbook analysis, and quizzes are synced to Class ${profile.classLevel} and ${board.shortName}.`;
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [aiReport, setAiReport] = useState<{
+    summary: string;
+    doingWellIn: string;
+    waysToHelpAtHome: string;
+  } | null>(null);
+
+  const defaultSummary = `${profile.childName} is studying in Class ${profile.classLevel} (${board.fullName}) with ${profile.sessionsCompleted} completed lessons and ${profile.stars} stars earned. Voice explanations, textbook analysis, and quizzes are synced to Class ${profile.classLevel} and ${board.shortName}.`;
+
+  const generateWeeklyReport = async () => {
+    if (isGeneratingReport) return;
+    setReportError(null);
+    setIsGeneratingReport(true);
+    try {
+      const resp = await fetch('/api/parent-report', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          childName: profile.childName,
+          classLevel: profile.classLevel,
+          boardName: board.fullName,
+          stars: profile.stars,
+          sessionsCompleted: profile.sessionsCompleted,
+          recentTopics,
+          parentLanguageName: parentLanguage.englishName,
+          parentLanguageNative: parentLanguage.nativeName,
+        }),
+      });
+      const data = (await resp.json()) as {
+        report?: {summary: string; doingWellIn: string; waysToHelpAtHome: string};
+        error?: string;
+      };
+      if (!resp.ok || !data.report) {
+        throw new Error(data.error || 'Could not generate weekly report.');
+      }
+      setAiReport(data.report);
+    } catch (err) {
+      setReportError(err instanceof Error ? err.message : 'Unable to refresh report.');
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  // Auto-refresh report in parent's selected language when unlocked or parentLanguage changes
+  useEffect(() => {
+    if (unlocked) {
+      void generateWeeklyReport();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlocked, parentLanguage.code]);
 
   const handleUnlock = () => {
     if (pin.trim() === '1234') {
@@ -1199,6 +2402,14 @@ export function ParentModeView({
       setError('Incorrect PIN. Use demo PIN 1234 to unlock Parent Mode.');
     }
   };
+
+  const activeSummary = aiReport?.summary || defaultSummary;
+  const activeDoingWell =
+    aiReport?.doingWellIn ||
+    `Listening to stories & Class ${profile.classLevel} vocabulary`;
+  const activeHomeTip =
+    aiReport?.waysToHelpAtHome ||
+    `Ask ${profile.childName} to retell today's poem or chapter in 3 simple sentences after school.`;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -1262,27 +2473,69 @@ export function ParentModeView({
             )}
 
             <div className="flex flex-col gap-3 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4.5">
-              <h3 className="font-display text-lg font-bold text-[#00796B]">Weekly Report</h3>
-              <p className="text-sm leading-relaxed text-[var(--bg-ink)]">{summary}</p>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-lg font-bold text-[#00796B]">Weekly Report</h3>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onOpenParentLanguagePicker}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#E65100]/35 bg-[var(--bg-cream)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--bg-ink)] cursor-pointer"
+                  >
+                    <Languages className="h-3.5 w-3.5 text-[#E65100]" aria-hidden="true" />
+                    <span>{parentLanguage.nativeName}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGeneratingReport}
+                    onClick={() => void generateWeeklyReport()}
+                    aria-label="Refresh weekly report"
+                    className="grid h-8 w-8 place-items-center rounded-full border border-[var(--bg-border)] text-[#00796B] hover:bg-black/5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isGeneratingReport ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {reportError && (
+                <InlineAlert message={reportError} onDismiss={() => setReportError(null)} />
+              )}
+
+              {isGeneratingReport ? (
+                <div className="flex items-center gap-2 py-3 text-xs font-bold text-[#00796B]">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>Preparing report in {parentLanguage.nativeName}...</span>
+                </div>
+              ) : (
+                <p className="text-sm leading-relaxed text-[var(--bg-ink)]">{activeSummary}</p>
+              )}
+
               <button
                 type="button"
-                onClick={() => onSpeak(summary, 'en-IN', 'English')}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white cursor-pointer"
+                disabled={isGeneratingReport}
+                onClick={() =>
+                  onSpeak(
+                    `${activeSummary} ${activeHomeTip}`,
+                    parentLanguage.bcp47,
+                    parentLanguage.englishName,
+                  )
+                }
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#E65100] px-4 text-sm font-extrabold text-white disabled:opacity-55 cursor-pointer"
               >
                 {isLoadingSpeech ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
                   <Volume2 className="h-4 w-4" aria-hidden="true" />
                 )}
-                <span>Listen to Audio Summary</span>
+                <span>Listen to Audio Summary ({parentLanguage.nativeName})</span>
               </button>
+
               <div className="rounded-2xl bg-[var(--bg-banyan-container)] p-3 text-xs leading-relaxed text-[var(--bg-on-banyan-container)]">
-                <strong>Doing Well In:</strong> Listening to stories &amp; Class {profile.classLevel}{' '}
-                vocabulary
+                <strong>Doing Well In:</strong> {activeDoingWell}
               </div>
               <div className="rounded-2xl bg-[var(--bg-turmeric-container)] p-3 text-xs leading-relaxed text-[var(--bg-on-turmeric-container)]">
-                <strong>Simple Ways to Help at Home:</strong> Ask {profile.childName} to retell
-                today&apos;s poem or chapter in 3 simple sentences after school.
+                <strong>Simple Ways to Help at Home:</strong> {activeHomeTip}
               </div>
             </div>
 
