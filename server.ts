@@ -1180,46 +1180,286 @@ Return JSON with:
   });
 
   // 5. Natural Indian-language Teacher Speech Synthesis (Gemini 3.8 Flash Lite TTS on v1beta)
+  // Dedicated authentic Indian voice & accent profiles for Indian English (en-IN) and all 22 Scheduled Indian languages
+  const resolveIndianTtsVoiceProfile = (rawLangCode: string, rawLangName: string) => {
+    const normCode = rawLangCode.trim().toLowerCase().replace(/_/g, '-');
+    const prefix = normCode.split('-')[0];
+    const lowerName = rawLangName.trim().toLowerCase();
+    const key =
+      prefix ||
+      (lowerName.includes('english')
+        ? 'en'
+        : lowerName.includes('hindi')
+          ? 'hi'
+          : lowerName.includes('marathi')
+            ? 'mr'
+            : lowerName.includes('tamil')
+              ? 'ta'
+              : lowerName.includes('telugu')
+                ? 'te'
+                : lowerName.includes('bengali') || lowerName.includes('bangla')
+                  ? 'bn'
+                  : lowerName.includes('gujarati')
+                    ? 'gu'
+                    : lowerName.includes('kannada')
+                      ? 'kn'
+                      : lowerName.includes('malayalam')
+                        ? 'ml'
+                        : lowerName.includes('punjabi')
+                          ? 'pa'
+                          : lowerName.includes('odia') || lowerName.includes('oriya')
+                            ? 'or'
+                            : lowerName.includes('urdu')
+                              ? 'ur'
+                              : lowerName.includes('assamese')
+                                ? 'as'
+                                : lowerName.includes('nepali')
+                                  ? 'ne'
+                                  : lowerName.includes('sanskrit')
+                                    ? 'sa'
+                                    : 'mr');
+
+    const profiles: Record<
+      string,
+      {code: string; ttsLanguageCode?: string; voiceName: string; style: string}
+    > = {
+      en: {
+        code: 'en-IN',
+        ttsLanguageCode: 'en-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, cheerful female Indian primary school teacher from India speaking natural, authentic Indian English (en-IN) with clear Indian pronunciation, Indian syllable rhythm, and gentle warmth for young children. Strictly Indian English accent—never American or British accent.',
+      },
+      mr: {
+        code: 'mr-IN',
+        ttsLanguageCode: 'mr-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, affectionate female Marathi primary school teacher from Maharashtra speaking pure, fluent Marathi (मराठी) with authentic Maharashtra pronunciation, clear retroflex consonants, and joyful classroom intonation.',
+      },
+      hi: {
+        code: 'hi-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, loving female Hindi primary school teacher from India speaking clear, natural standard Hindi (हिन्दी) with authentic Indian pronunciation and cheerful storytelling warmth.',
+      },
+      bn: {
+        code: 'bn-IN',
+        ttsLanguageCode: 'bn-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, affectionate female Bengali primary school teacher from West Bengal speaking natural Indian Bengali (বাংলা) with authentic Kolkata pronunciation and gentle pacing.',
+      },
+      ta: {
+        code: 'ta-IN',
+        ttsLanguageCode: 'ta-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, cheerful female Tamil primary school teacher from Tamil Nadu speaking clear, authentic Indian Tamil (தமிழ்) with natural pronunciation and friendly classroom tone.',
+      },
+      te: {
+        code: 'te-IN',
+        ttsLanguageCode: 'te-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, cheerful female Telugu primary school teacher from Andhra Pradesh and Telangana speaking natural, melodic Indian Telugu (తెలుగు) with authentic pronunciation.',
+      },
+      gu: {
+        code: 'gu-IN',
+        ttsLanguageCode: 'gu-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, cheerful female Gujarati primary school teacher from Gujarat speaking fluent, natural Indian Gujarati (ગુજરાતી) with authentic pronunciation.',
+      },
+      kn: {
+        code: 'kn-IN',
+        ttsLanguageCode: 'kn-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, clear female Kannada primary school teacher from Karnataka speaking natural Indian Kannada (ಕನ್ನಡ) with authentic Bengaluru/Karnataka pronunciation.',
+      },
+      ml: {
+        code: 'ml-IN',
+        ttsLanguageCode: 'ml-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, gentle female Malayalam primary school teacher from Kerala speaking clear, natural Indian Malayalam (മലയാളം) with authentic Kerala pronunciation.',
+      },
+      pa: {
+        code: 'pa-IN',
+        ttsLanguageCode: 'pa-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, joyful female Punjabi primary school teacher from Punjab, India speaking natural Gurmukhi Punjabi (ਪੰਜਾਬੀ) with authentic Indian Punjabi pronunciation.',
+      },
+      or: {
+        code: 'or-IN',
+        ttsLanguageCode: 'or-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, clear female Odia primary school teacher from Odisha speaking natural Indian Odia (ଓଡ଼ିଆ) with authentic Odisha pronunciation.',
+      },
+      ur: {
+        code: 'ur-IN',
+        ttsLanguageCode: 'ur-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, polite female Urdu primary school teacher from India speaking clear, natural Indian Urdu (اردو) with authentic Hindustani Indian pronunciation.',
+      },
+      as: {
+        code: 'as-IN',
+        ttsLanguageCode: 'as-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, gentle female Assamese primary school teacher from Assam speaking natural Indian Assamese (অসমীয়া) with authentic Assam pronunciation.',
+      },
+      ne: {
+        code: 'ne-IN',
+        ttsLanguageCode: 'ne-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, clear female Nepali primary school teacher from India speaking natural Nepali (नेपाली) with authentic pronunciation.',
+      },
+      sa: {
+        code: 'sa-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, clear female Indian primary school teacher reciting Sanskrit (संस्कृतम्) with authentic traditional Indian Devanagari pronunciation and crisp vowel clarity.',
+      },
+      kok: {
+        code: 'kok-IN',
+        ttsLanguageCode: 'mr-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, friendly female Konkani primary school teacher from Goa and Konkan speaking natural Konkani (कोंकणी) with authentic Indian pronunciation.',
+      },
+      mai: {
+        code: 'mai-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, affectionate female Maithili primary school teacher from Bihar speaking natural Maithili (मैथिली) with authentic Indian pronunciation.',
+      },
+      sd: {
+        code: 'sd-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, friendly female Sindhi primary school teacher from India speaking natural Indian Sindhi with authentic pronunciation.',
+      },
+      doi: {
+        code: 'doi-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, cheerful female Dogri primary school teacher from Jammu, India speaking natural Dogri (डोगरी) with authentic Indian pronunciation.',
+      },
+      brx: {
+        code: 'brx-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, gentle female Bodo primary school teacher from Assam, India speaking natural Bodo (बड़ो) with authentic Indian pronunciation.',
+      },
+      ks: {
+        code: 'ks-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, gentle female Kashmiri primary school teacher from Kashmir, India speaking natural Kashmiri with authentic Indian pronunciation.',
+      },
+      mni: {
+        code: 'mni-IN',
+        ttsLanguageCode: 'bn-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, gentle female Manipuri primary school teacher from Manipur, India speaking natural Manipuri (Meiteilon) with authentic Indian pronunciation.',
+      },
+      sat: {
+        code: 'sat-IN',
+        ttsLanguageCode: 'hi-IN',
+        voiceName: 'Kore',
+        style:
+          'Warm, friendly female Santali primary school teacher from India speaking natural Santali with authentic Indian pronunciation.',
+      },
+    };
+
+    return (
+      profiles[key] || {
+        code: normCode || 'en-IN',
+        ttsLanguageCode: 'en-IN',
+        voiceName: 'Kore',
+        style: `Warm, cheerful female Indian primary school teacher from India speaking naturally in authentic Indian ${rawLangName || 'English (en-IN)'} with clear Indian pronunciation.`,
+      }
+    );
+  };
+
   app.post('/api/tts', async (req: Request, res: Response) => {
     try {
-      const {text = '', languageName = 'Marathi'} = req.body || {};
+      const {
+        text = '',
+        languageCode = '',
+        languageName = 'Marathi',
+      } = (req.body || {}) as {
+        text?: string;
+        languageCode?: string;
+        languageName?: string;
+      };
       const cleanText = String(text).trim().slice(0, 900);
       if (!cleanText) {
         res.status(400).json({error: 'Text is required for speech.'});
         return;
       }
 
-      const cacheKey = `${String(languageName)}::${cleanText}`;
+      const voiceProfile = resolveIndianTtsVoiceProfile(String(languageCode), String(languageName));
+      const cacheKey = `v3-in::${voiceProfile.code}::${cleanText}`;
+
       const base64Audio = await ttsAudioCache.getOrCompute(cacheKey, async () => {
         const ttsAi = getTtsClient();
-        const response = await retryOnRateLimit(
-          () =>
-            ttsAi.models.generateContent({
-              model: 'gemini-3.8-flash-lite-tts',
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text: cleanText,
-                      speechMetadata: {
-                        style: `Warm, cheerful, clear Indian primary school teacher speaking naturally in ${languageName}`,
-                      },
+        const synthesize = (includeLangCode: boolean) =>
+          ttsAi.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: cleanText,
+                    speechMetadata: {
+                      style: voiceProfile.style,
                     },
-                  ],
-                },
-              ],
-              config: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: {voiceName: 'Kore'},
                   },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                ...(includeLangCode && voiceProfile.ttsLanguageCode
+                  ? {languageCode: voiceProfile.ttsLanguageCode}
+                  : {}),
+                voiceConfig: {
+                  prebuiltVoiceConfig: {voiceName: voiceProfile.voiceName},
                 },
               },
-            }),
-          [0, 1200, 2600],
-        );
+            },
+          });
+
+        let response;
+        try {
+          response = await retryOnRateLimit(() => synthesize(true), [0, 1200, 2600]);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isUnsupportedLangArg =
+            msg.includes('INVALID_ARGUMENT') || msg.includes('400') || msg.toLowerCase().includes('language');
+          if (voiceProfile.ttsLanguageCode && isUnsupportedLangArg) {
+            response = await retryOnRateLimit(() => synthesize(false), [0, 1200, 2600]);
+          } else {
+            throw err;
+          }
+        }
 
         const audioData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
         if (!audioData) {
@@ -1228,7 +1468,11 @@ Return JSON with:
         return audioData;
       });
 
-      res.json({audioBase64: base64Audio, mimeType: 'audio/wav'});
+      res.json({
+        audioBase64: base64Audio,
+        mimeType: 'audio/wav',
+        voiceLocale: voiceProfile.code,
+      });
     } catch (err) {
       const {status, message} = mapErrorStatus(err);
       res.status(status).json({error: message});

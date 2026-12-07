@@ -207,8 +207,8 @@ const RAW_LANGUAGES: RawLangDef[] = [
   {
     code: 'en',
     bcp47: 'en-IN',
-    englishName: 'English',
-    nativeName: 'English',
+    englishName: 'Indian English',
+    nativeName: 'English (India)',
     greeting: 'Hello! Welcome back. How was your school today?',
     whatLearnedPrompt: 'What did you learn today?',
     praise: 'Well done! You did a great job!',
@@ -217,7 +217,7 @@ const RAW_LANGUAGES: RawLangDef[] = [
     ttsAvailable: true,
     testingStatus: 'VERIFIED',
     limitationNoticeNative: 'If voice input is unavailable on your device, you can type your answer below.',
-    voiceAliases: ['english', 'अंग्रेजी', 'इंग्रजी', 'इंगलिश', 'इंग्लिश'],
+    voiceAliases: ['english', 'indian english', 'अंग्रेजी', 'इंग्रजी', 'इंगलिश', 'इंग्लिश'],
   },
   {
     code: 'bn',

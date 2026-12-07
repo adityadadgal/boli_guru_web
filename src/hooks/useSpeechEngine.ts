@@ -212,30 +212,109 @@ export function useSpeechEngine(settings: SpeechSettings) {
         return;
       }
 
-      const targetLang = options.languageCode || settings.languageCode;
+      const targetLang = (options.languageCode || settings.languageCode || 'en-IN').replace(/_/g, '-');
       const targetRate = options.rate ?? settings.rate;
       const targetPitch = options.pitch ?? settings.pitch;
       const targetVolume = options.volume ?? settings.volume;
 
       const availableVoices = window.speechSynthesis.getVoices();
-      const langPrefix = targetLang.split('-')[0].toLowerCase();
+      const targetNorm = targetLang.toLowerCase();
+      const langPrefix = targetNorm.split('-')[0];
 
-      // Devanagari fallback: if mr-IN voice is missing on OS, hi-IN reads Marathi Devanagari cleanly
+      // Strictly rank Indian voices first (including Indian English en-IN, never preferring US English when Indian voice exists)
+      const indianVoiceKeywords = [
+        'india',
+        'indian',
+        'neerja',
+        'heera',
+        'veena',
+        'rishi',
+        'ravi',
+        'prabhat',
+        'swara',
+        'madhur',
+        'aarohi',
+        'manohar',
+        'pallavi',
+        'valluvar',
+        'shruti',
+        'dhwani',
+        'niranjan',
+        'tanishaa',
+        'bashkar',
+        'sapna',
+        'gagan',
+        'sobhna',
+        'midhun',
+        'aditi',
+        'kajal',
+        'kalpana',
+        'hemant',
+        'हिन्दी',
+        'मराठी',
+        'தமிழ்',
+        'తెలుగు',
+        'বাংলা',
+        'ગુજરાતી',
+        'ಕನ್ನಡ',
+        'മലയാളം',
+      ];
+      const devanagariCodes = new Set(['mr', 'hi', 'kok', 'mai', 'sa', 'ne', 'doi', 'brx', 'sd']);
+      const easternIndoCodes = new Set(['bn', 'as', 'mni']);
+
+      const scoreVoice = (v: SpeechSynthesisVoice): number => {
+        const vLang = v.lang.replace(/_/g, '-').toLowerCase();
+        const vPrefix = vLang.split('-')[0];
+        const vName = v.name.toLowerCase();
+        const isIndianRegion =
+          vLang.endsWith('-in') || indianVoiceKeywords.some((kw) => vName.includes(kw));
+        const isNaturalQuality =
+          vName.includes('google') || vName.includes('natural') || vName.includes('neural');
+
+        let score = 0;
+        if (options.voiceURI && v.voiceURI === options.voiceURI) score += 2000;
+
+        if (langPrefix === 'en') {
+          // For English: ALWAYS prioritize Indian English (en-IN / Indian voice names) over US/UK English
+          if (vLang === 'en-in') score += 1200;
+          else if (vPrefix === 'en' && isIndianRegion) score += 1000;
+          else if (vPrefix === 'en') score += 150;
+        } else {
+          if (vLang === targetNorm) score += 1200;
+          else if (vPrefix === langPrefix && isIndianRegion) score += 1050;
+          else if (vPrefix === langPrefix) score += 750;
+          else if (devanagariCodes.has(langPrefix) && (vLang === 'hi-in' || vLang === 'mr-in')) {
+            score += 550;
+          } else if (easternIndoCodes.has(langPrefix) && vLang === 'bn-in') {
+            score += 550;
+          } else if (vLang === 'hi-in') {
+            score += 320;
+          } else if (vLang === 'en-in' || (vPrefix === 'en' && isIndianRegion)) {
+            score += 260;
+          }
+        }
+
+        if (isIndianRegion) score += 120;
+        if (isNaturalQuality) score += 60;
+        if (vName.includes('female') || vName.includes('neerja') || vName.includes('veena') || vName.includes('swara') || vName.includes('aarohi') || vName.includes('heera')) {
+          score += 25;
+        }
+        return score;
+      };
+
       const matchedVoice =
-        (options.voiceURI && availableVoices.find((v) => v.voiceURI === options.voiceURI)) ||
-        availableVoices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
-        availableVoices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
-        (langPrefix === 'mr'
-          ? availableVoices.find((v) => v.lang.toLowerCase().startsWith('hi'))
-          : undefined) ||
-        availableVoices.find((v) => v.lang.toLowerCase() === 'en-in') ||
-        availableVoices[0];
+        availableVoices.length > 0
+          ? [...availableVoices].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0]
+          : undefined;
 
       const startUtterance = () => {
         if (speakSessionIdRef.current !== sessionId) return;
         const utterance = new SpeechSynthesisUtterance(cleaned);
-        utterance.lang = matchedVoice ? matchedVoice.lang : targetLang;
-        if (matchedVoice) utterance.voice = matchedVoice;
+        utterance.lang =
+          matchedVoice && scoreVoice(matchedVoice) >= 260 ? matchedVoice.lang : targetLang;
+        if (matchedVoice && scoreVoice(matchedVoice) >= 150) {
+          utterance.voice = matchedVoice;
+        }
         utterance.rate = Math.min(2, Math.max(0.5, targetRate));
         utterance.pitch = Math.min(2, Math.max(0.5, targetPitch));
         utterance.volume = Math.min(1, Math.max(0, targetVolume));
@@ -393,8 +472,9 @@ export function useSpeechEngine(settings: SpeechSettings) {
       const sessionId = speakSessionIdRef.current;
       setSpeakingText(cleaned);
 
-      const langKey = options.languageName || options.languageCode || settings.languageCode;
-      const cacheKey = `${langKey}::${cleaned}`;
+      const targetLangCode = (options.languageCode || settings.languageCode || 'en-IN').replace(/_/g, '-');
+      const langKey = options.languageName || targetLangCode;
+      const cacheKey = `v3-in::${targetLangCode}::${langKey}::${cleaned}`;
       const cached = ttsCacheRef.current.get(cacheKey);
       if (cached) {
         setIsLoadingSpeech(false);
@@ -407,12 +487,13 @@ export function useSpeechEngine(settings: SpeechSettings) {
       const controller = new AbortController();
       ttsAbortRef.current = controller;
 
-      // Primary: natural server-side Gemini 3.8 TTS (handles Marathi, Hindi, and all Indian languages reliably)
+      // Primary: natural server-side Gemini 3.8 TTS with authentic Indian English (en-IN) & regional Indian accents
       fetch('/api/tts', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           text: cleaned,
+          languageCode: targetLangCode,
           languageName: langKey,
         }),
         signal: controller.signal,
