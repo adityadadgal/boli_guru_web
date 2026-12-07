@@ -75,44 +75,34 @@ export function AuthScreen({
   return (
     <div className="flex flex-1 flex-col justify-center overflow-y-auto bg-gradient-to-b from-[#FFE5CC]/55 via-[var(--bg-cream)] to-[var(--bg-cream)] px-4 py-6 sm:px-8 sm:py-10 lg:px-12">
       <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-stretch gap-6 lg:grid-cols-12 lg:gap-10">
-        {/* Left Visual Story Panel */}
-        <div className="flex flex-col items-center lg:col-span-6 lg:items-stretch">
-          <div className="relative h-[190px] w-full overflow-hidden rounded-[28px] border border-[var(--bg-border)] shadow-sm sm:h-[260px] lg:h-full lg:min-h-[460px]">
+        {/* Left Visual Story Panel — separate non-overlapping banner photo & teacher intro card */}
+        <div className="flex flex-col gap-4 lg:col-span-6 lg:justify-center">
+          <div className="h-[190px] w-full overflow-hidden rounded-[28px] border border-[var(--bg-border)] shadow-sm sm:h-[260px] lg:h-[320px]">
             <img
               src={storyBannerImg}
               alt="Village classroom learning under a banyan tree"
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
             />
-            <div className="hidden lg:flex absolute inset-x-0 bottom-0 flex-col justify-end bg-gradient-to-t from-black/75 via-black/35 to-transparent p-7 text-white">
-              <div className="flex items-center gap-3.5">
-                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border-[3px] border-white bg-[#FFE5CC] shadow-md">
-                  <img
-                    src={teacherAvatarImg}
-                    alt="Boli-Guru Teacher"
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <div>
-                  <p className="font-display text-2xl font-bold leading-tight">
-                    Speak, Listen &amp; Learn
-                  </p>
-                  <p className="mt-0.5 text-sm text-white/90">
-                    Friendly primary-school tutor for Classes 1–5 across India
-                  </p>
-                </div>
-              </div>
-            </div>
           </div>
 
-          <div className="-mt-11 h-[96px] w-[96px] overflow-hidden rounded-full border-4 border-[var(--bg-surface)] bg-[#FFE5CC] shadow-md lg:hidden">
-            <img
-              src={teacherAvatarImg}
-              alt="Boli-Guru Teacher"
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-            />
+          <div className="flex items-center gap-3.5 rounded-[24px] border border-[var(--bg-border)] bg-[var(--bg-surface)] p-4 shadow-xs sm:gap-4 sm:p-5">
+            <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border-[3px] border-[#FFE5CC] bg-[#FFE5CC] shadow-xs sm:h-[72px] sm:w-[72px]">
+              <img
+                src={teacherAvatarImg}
+                alt="Boli-Guru Teacher"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display text-lg font-bold leading-tight text-[#E65100] sm:text-xl">
+                Speak, Listen &amp; Learn
+              </p>
+              <p className="mt-0.5 text-xs leading-snug text-[var(--bg-muted)] sm:text-sm">
+                Friendly primary-school tutor for Classes 1–5 across India
+              </p>
+            </div>
           </div>
         </div>
 
