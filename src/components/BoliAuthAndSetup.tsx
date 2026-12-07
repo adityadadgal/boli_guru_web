@@ -13,6 +13,7 @@ import {
 import {useMemo, useState} from 'react';
 import storyBannerImg from '../assets/images/story_banner.jpg';
 import teacherAvatarImg from '../assets/images/teacher_avatar.jpg';
+import {FRIENDLY_ERRORS, reportClientError} from '../utils/errorReporter';
 import {
   ALL_INDIAN_BOARDS,
   BoliLanguage,
@@ -61,11 +62,11 @@ export function AuthScreen({
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setErrorMessage(null);
       } else if (code === 'auth/popup-blocked') {
+        reportClientError({source: 'AuthScreen.googleSignIn.popupBlocked', error: err});
         setErrorMessage('Sign-in popup was blocked by your browser. Please allow popups and try again.');
       } else {
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Unable to sign in with Google. Please try again.',
-        );
+        reportClientError({source: 'AuthScreen.googleSignIn', error: err, extra: {code}});
+        setErrorMessage(FRIENDLY_ERRORS.googleSignIn);
       }
     } finally {
       setIsLoading(false);
@@ -282,9 +283,8 @@ export function GuardianSetupScreen({
         guardianConsent: true,
       });
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Could not save student profile. Please try again.',
-      );
+      reportClientError({source: 'GuardianSetupScreen.saveProfile', error: err});
+      setErrorMessage(FRIENDLY_ERRORS.profileSave);
     } finally {
       setIsSaving(false);
     }

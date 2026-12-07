@@ -1,8 +1,10 @@
 import {initializeApp} from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -100,9 +102,31 @@ async function testConnection() {
 }
 void testConnection();
 
+// Complete any pending Safari/mobile redirect sign-in silently on load
+void getRedirectResult(auth).catch(() => {});
+
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as {code?: unknown}).code)
+        : '';
+    const isTopLevelWindow =
+      typeof window !== 'undefined' && window.self === window.top;
+    if (
+      isTopLevelWindow &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      // Redirect navigates away; keep promise pending briefly until navigation occurs
+      return new Promise<User>(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser(): Promise<void> {
@@ -111,11 +135,25 @@ export async function signOutUser(): Promise<void> {
 
 export async function hashParentPin(pin: string): Promise<string> {
   const normalized = pin.trim().slice(0, 4);
-  const data = new TextEncoder().encode(`boliguru_pin_v1:${normalized}`);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  const input = `boliguru_pin_v1:${normalized}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const data = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Deterministic fallback if crypto.subtle is unavailable (e.g. non-HTTPS local LAN testing)
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
 
 export interface PersistedStudentProfile extends StudentProfile {

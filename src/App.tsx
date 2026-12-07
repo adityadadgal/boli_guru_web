@@ -53,6 +53,12 @@ import {
   updateStudentProfileSettings,
 } from './firebase';
 import {useSpeechEngine} from './hooks/useSpeechEngine';
+import {
+  FRIENDLY_ERRORS,
+  installGlobalErrorHandlers,
+  reportClientError,
+  setErrorReporterContext,
+} from './utils/errorReporter';
 
 function BoliGuruShell() {
   const [authReady, setAuthReady] = useState(false);
@@ -142,6 +148,37 @@ function BoliGuruShell() {
 
   const engine = useSpeechEngine(speechSettings);
 
+  // Install global unhandled error listeners once
+  useEffect(() => {
+    installGlobalErrorHandlers();
+  }, []);
+
+  // Keep error reporter context synced with active username, email, class, board, language, and screen
+  useEffect(() => {
+    setErrorReporterContext({
+      username: profile?.childName || user?.displayName || 'Guest / Not Signed In',
+      userEmail: user?.email || '',
+      userId: user?.uid || '',
+      classLevel: activeClassLevel,
+      boardCode: activeBoard.code,
+      boardName: activeBoard.fullName,
+      languageName: activeLanguage.englishName,
+      languageCode: activeLanguage.code,
+      screen,
+    });
+  }, [
+    activeBoard.code,
+    activeBoard.fullName,
+    activeClassLevel,
+    activeLanguage.code,
+    activeLanguage.englishName,
+    profile?.childName,
+    screen,
+    user?.displayName,
+    user?.email,
+    user?.uid,
+  ]);
+
   // Subscribe to Firebase Auth state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
@@ -186,9 +223,12 @@ function BoliGuruShell() {
         setQuizAttempts([]);
       }
     } catch (err) {
-      setProfileLoadError(
-        err instanceof Error ? err.message : 'Unable to load your student profile.',
-      );
+      reportClientError({
+        source: 'App.loadAccountData',
+        error: err,
+        extra: {uid},
+      });
+      setProfileLoadError(FRIENDLY_ERRORS.profileLoad);
     } finally {
       setIsLoadingProfile(false);
     }
@@ -339,7 +379,7 @@ function BoliGuruShell() {
       try {
         await updateStudentProfileSettings(user.uid, patch);
       } catch (err) {
-        console.error('Failed to sync profile settings:', err);
+        reportClientError({source: 'Firestore.updateStudentProfileSettings', error: err, extra: {patch}});
       }
     },
     [profile, user?.uid],
@@ -369,10 +409,10 @@ function BoliGuruShell() {
           : prev,
       );
       void saveLessonToFirestore(user.uid, newLesson).catch((err) =>
-        console.error('Lesson sync failed:', err),
+        reportClientError({source: 'Firestore.saveLessonToFirestore', error: err}),
       );
       void incrementStudentProgress(user.uid, 1, 1).catch((err) =>
-        console.error('Progress sync failed:', err),
+        reportClientError({source: 'Firestore.incrementStudentProgress', error: err}),
       );
     },
     [activeBoard.shortName, activeLanguage.code, profile, user?.uid],
@@ -383,7 +423,7 @@ function BoliGuruShell() {
       if (!user?.uid || delta <= 0) return;
       setProfile((prev) => (prev ? {...prev, stars: prev.stars + delta} : prev));
       void incrementStudentProgress(user.uid, delta, 0).catch((err) =>
-        console.error('Star sync failed:', err),
+        reportClientError({source: 'Firestore.incrementStars', error: err, extra: {delta}}),
       );
     },
     [user?.uid],
@@ -399,7 +439,7 @@ function BoliGuruShell() {
       };
       setQuizAttempts((prev) => [record, ...prev.slice(0, 29)]);
       void saveQuizAttemptToFirestore(user.uid, record, activeLanguage.code).catch((err) =>
-        console.error('Quiz attempt sync failed:', err),
+        reportClientError({source: 'Firestore.saveQuizAttemptToFirestore', error: err}),
       );
     },
     [activeLanguage.code, user?.uid],
@@ -509,13 +549,13 @@ function BoliGuruShell() {
           };
         });
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Unable to sync textbooks from Google right now.';
-        setBookSyncError(msg);
+        reportClientError({
+          source: 'MyTextbooks.discover',
+          error: err,
+          extra: {filterKey},
+        });
         if (!options?.silent) {
-          throw err;
+          setBookSyncError(FRIENDLY_ERRORS.bookSync);
         }
       } finally {
         syncingKeysRef.current.delete(filterKey);

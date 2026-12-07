@@ -4,17 +4,21 @@ let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!sharedAudioCtx) {
-    sharedAudioCtx = new AudioCtx();
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
   }
-  if (sharedAudioCtx.state === 'suspended') {
-    sharedAudioCtx.resume().catch(() => {});
-  }
-  return sharedAudioCtx;
 }
 
 /**
@@ -25,7 +29,8 @@ export function playEarcon(type: EarconType, enabled = true): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
+  try {
+    const now = ctx.currentTime;
 
   const playTone = (
     freq: number,
@@ -73,5 +78,8 @@ export function playEarcon(type: EarconType, enabled = true): void {
       playTone(659.25, 0.06, 0.09, 0.07, 'sine');
       playTone(783.99, 0.12, 0.14, 0.08, 'sine');
       break;
+  }
+  } catch {
+    // Ignore restricted Web Audio errors on Safari/WebViews
   }
 }

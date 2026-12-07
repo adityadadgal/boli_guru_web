@@ -52,6 +52,8 @@ import {
   TextbookChapter,
 } from '../data/boliGuruData';
 import {hashParentPin} from '../firebase';
+import {FRIENDLY_ERRORS, reportClientError} from '../utils/errorReporter';
+import {prepareImageForUpload} from '../utils/mediaCompat';
 import teacherAvatarImg from '../assets/images/teacher_avatar.jpg';
 import storyBannerImg from '../assets/images/story_banner.jpg';
 
@@ -376,8 +378,13 @@ export function LiveVoiceView({
       onCompleteSession((clean || 'Textbook Page Chat').slice(0, 42), reply);
       if (photoOpts) setPromptBookPhoto(false);
     } catch (err) {
+      reportClientError({
+        source: 'LiveVoiceView.sendMessage',
+        error: err,
+        extra: {hasPhoto: Boolean(photoOpts), language: activeLang.englishName},
+      });
       if (isMountedRef.current) {
-        setApiError(err instanceof Error ? err.message : 'Unable to get teacher reply.');
+        setApiError(FRIENDLY_ERRORS.liveReply);
       }
     } finally {
       isSendingRef.current = false;
@@ -451,23 +458,18 @@ export function LiveVoiceView({
 
   const handleInlinePhoto = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        const comma = reader.result.indexOf(',');
-        const base64 = comma >= 0 ? reader.result.slice(comma + 1) : '';
-        if (base64) {
-          void sendMessage(input.trim(), {
-            base64,
-            mimeType: file.type || 'image/jpeg',
-            previewUrl: reader.result,
-          });
-        }
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (!file) return;
+    void prepareImageForUpload(file)
+      .then((prepared) => {
+        if (prepared.base64) {
+          void sendMessage(input.trim(), prepared);
+        }
+      })
+      .catch((err) => {
+        reportClientError({source: 'LiveVoiceView.handleInlinePhoto', error: err});
+        setApiError(FRIENDLY_ERRORS.textbookPhotoRead);
+      });
   };
 
   const hasStartedChat = messages.length > 1;
@@ -507,7 +509,7 @@ export function LiveVoiceView({
         }
       />
 
-      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-4 px-4 pb-8 pt-2 sm:px-6 lg:grid-cols-12 lg:items-start lg:gap-6 lg:px-8">
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-4 px-4 pb-[calc(env(safe-area-inset-bottom)+4.5rem)] pt-2 sm:px-6 md:pb-8 lg:grid-cols-12 lg:items-start lg:gap-6 lg:px-8">
         {/* Left Column on Desktop: Teacher Presence + Active Class/Board Filter + Live Mic + Quick Starters */}
         <div className="flex flex-col gap-3.5 lg:col-span-4 lg:sticky lg:top-28">
           {/* Friendly Teacher Card */}
@@ -626,11 +628,13 @@ export function LiveVoiceView({
               )}
             </button>
             <p className="text-center text-xs font-bold text-[var(--bg-muted)]">
-              {isActivelyRunning
-                ? 'Tap red button anytime to pause'
-                : sttSupported
-                  ? 'Tap mic to speak with Boli-Guru'
-                  : 'Voice mic unavailable — type in the chat'}
+              {isListening
+                ? 'Speak now — pause or tap red button to send'
+                : isActivelyRunning
+                  ? 'Tap red button anytime to pause'
+                  : sttSupported
+                    ? 'Tap mic to speak with Boli-Guru'
+                    : 'Voice mic unavailable — type in the chat'}
             </p>
             {isListening && (
               <div
@@ -798,11 +802,13 @@ export function LiveVoiceView({
                 )}
               </button>
               <p className="text-center text-xs font-bold text-[var(--bg-muted)]">
-                {isActivelyRunning
-                  ? 'Tap red button anytime to pause'
-                  : sttSupported
-                    ? 'Tap mic to resume Live Assistant'
-                    : 'Voice mic unavailable — type below'}
+                {isListening
+                  ? 'Speak now — pause or tap red button to send'
+                  : isActivelyRunning
+                    ? 'Tap red button anytime to pause'
+                    : sttSupported
+                      ? 'Tap mic to resume Live Assistant'
+                      : 'Voice mic unavailable — type below'}
               </p>
             </div>
 
@@ -916,23 +922,23 @@ export function TextbookPhotoView({
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setApiError(null);
     setRotationDeg(0);
     setResult(null);
     setStudyInfo(null);
     setEvalFeedback(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPreviewUrl(reader.result);
-        const commaIdx = reader.result.indexOf(',');
-        const rawBase64 = commaIdx >= 0 ? reader.result.slice(commaIdx + 1) : '';
-        setImageBase64(rawBase64 || null);
-        setImageMimeType(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
+    void prepareImageForUpload(file)
+      .then((prepared) => {
+        setPreviewUrl(prepared.previewUrl);
+        setImageBase64(prepared.base64 || null);
+        setImageMimeType(prepared.mimeType);
+      })
+      .catch((err) => {
+        reportClientError({source: 'TextbookPhotoView.handleFileChange', error: err});
+        setApiError(FRIENDLY_ERRORS.textbookPhotoRead);
+      });
   };
 
   const fetchStudyInfo = async (detectedTopic: string) => {
@@ -1026,7 +1032,12 @@ export function TextbookPhotoView({
         }, 900);
       }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Unable to explain textbook page.');
+      reportClientError({
+        source: 'TextbookPhotoView.handleExplain',
+        error: err,
+        extra: {hasImage: Boolean(imageBase64), topic: cleanTopic},
+      });
+      setApiError(FRIENDLY_ERRORS.textbookAnalyze);
     } finally {
       setIsAnalyzing(false);
     }
@@ -1090,7 +1101,8 @@ export function TextbookPhotoView({
         language.englishName,
       );
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Unable to check your answer.');
+      reportClientError({source: 'TextbookPhotoView.evaluateQuizAnswer', error: err});
+      setApiError(FRIENDLY_ERRORS.textbookEvaluate);
     } finally {
       setIsEvaluating(false);
     }
@@ -1957,19 +1969,20 @@ export function VoiceQuizView({
 
   const handleBookPhotoSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setApiError(null);
     setBookPhotoRotation(0);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setBookPhotoPreview(reader.result);
-        const comma = reader.result.indexOf(',');
-        setBookPhotoBase64(comma >= 0 ? reader.result.slice(comma + 1) : null);
-        setBookPhotoMime(file.type || 'image/jpeg');
-      }
-    };
-    reader.readAsDataURL(file);
+    void prepareImageForUpload(file)
+      .then((prepared) => {
+        setBookPhotoPreview(prepared.previewUrl);
+        setBookPhotoBase64(prepared.base64 || null);
+        setBookPhotoMime(prepared.mimeType);
+      })
+      .catch((err) => {
+        reportClientError({source: 'VoiceQuizView.handleBookPhotoSelect', error: err});
+        setApiError(FRIENDLY_ERRORS.textbookPhotoRead);
+      });
   };
 
   const startQuiz = async (fromPhoto: boolean) => {
@@ -2029,7 +2042,12 @@ export function VoiceQuizView({
       setSelectedIdx(null);
       speakQuestionAndOptions(data.questions[0]);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Unable to start quiz.');
+      reportClientError({
+        source: 'VoiceQuizView.startQuiz',
+        error: err,
+        extra: {fromPhoto, subject: selectedSubject, topic: cleanTopic},
+      });
+      setApiError(FRIENDLY_ERRORS.quizStart);
     } finally {
       setIsGenerating(false);
       setGeneratingFromPhoto(false);
@@ -2839,7 +2857,8 @@ export function ParentModeView({
       lastFetchedReportKeyRef.current = requestKey;
       setAiReport(data.report);
     } catch (err) {
-      setReportError(err instanceof Error ? err.message : 'Unable to refresh report.');
+      reportClientError({source: 'ParentModeView.generateWeeklyReport', error: err});
+      setReportError(FRIENDLY_ERRORS.parentReport);
     } finally {
       isGeneratingReportRef.current = false;
       setIsGeneratingReport(false);

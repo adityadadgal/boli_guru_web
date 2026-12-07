@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {GoogleGenAI, ThinkingLevel, Type} from '@google/genai';
+import {dispatchErrorReportEmail, isReportRateLimited} from './src/server/errorMailer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -437,51 +438,91 @@ function parseGeminiApiMessage(err: unknown): string {
   return raw;
 }
 
-function mapErrorStatus(err: unknown): {status: number; message: string} {
+function mapErrorStatus(err: unknown): {
+  status: number;
+  technicalMessage: string;
+  friendlyMessage: string;
+} {
   const rawMsg = err instanceof Error ? err.message : String(err);
   const apiMsg = parseGeminiApiMessage(err);
+  const technicalMessage = apiMsg && apiMsg !== rawMsg ? `${apiMsg} | raw: ${rawMsg}` : rawMsg;
+
   if (rawMsg.includes('GEMINI_API_KEY is not configured')) {
-    return {status: 503, message: rawMsg};
+    return {
+      status: 503,
+      technicalMessage,
+      friendlyMessage: 'Boli-Guru is getting ready right now. Please try again in a moment.',
+    };
   }
   if (isPrepaymentDepletedError(err)) {
     return {
       status: 402,
-      message:
-        'Your AI Studio prepayment credits are depleted. Add credits or manage billing at https://ai.studio/projects, or switch to another API key in Settings > Secrets.',
+      technicalMessage,
+      friendlyMessage: 'Boli-Guru is taking a short break right now. Please try again shortly.',
     };
   }
   if (isSpendingCapError(err)) {
     return {
       status: 429,
-      message:
-        'Your Google Cloud / AI Studio project has reached its monthly spending cap (even if you have available credits). Increase or remove the spend cap at https://ai.studio/spend, or select another key in Settings > Secrets.',
+      technicalMessage,
+      friendlyMessage: 'Boli-Guru is busy helping students right now. Please try again in a little while.',
     };
   }
   if (isRateLimitError(err)) {
-    const lower = `${rawMsg} ${apiMsg}`.toLowerCase();
-    const isQuotaOrFreeTier =
-      lower.includes('free_tier') ||
-      lower.includes('freetier') ||
-      lower.includes('perday') ||
-      lower.includes('per_day') ||
-      lower.includes('limit: 0') ||
-      lower.includes('plan and billing') ||
-      lower.includes('quota exceeded');
-    console.warn('[Gemini 429]', apiMsg.slice(0, 260));
     return {
       status: 429,
-      message: isQuotaOrFreeTier
-        ? 'The API key currently attached to this app has hit its quota limit (often a free-tier or unlinked project key). Open Settings > Secrets and select the API key from your billing-enabled Google Cloud project.'
-        : 'Boli-Guru is receiving too many requests right now. Please wait a few seconds and try again — or verify your billing-enabled API key in Settings > Secrets.',
+      technicalMessage,
+      friendlyMessage: 'Boli-Guru is receiving many questions right now. Please wait a few seconds and try again.',
     };
   }
   if (rawMsg.includes('403') || rawMsg.includes('PERMISSION_DENIED') || rawMsg.includes('API_KEY_INVALID')) {
     return {
       status: 403,
-      message: 'Invalid or unauthorized Gemini API key. Check Settings > Secrets.',
+      technicalMessage,
+      friendlyMessage: 'Boli-Guru could not connect right now. Please try again in a moment.',
     };
   }
-  return {status: 500, message: apiMsg || 'Request failed.'};
+  return {
+    status: 500,
+    technicalMessage: technicalMessage || 'Internal server error',
+    friendlyMessage: 'Something did not work right now. Please try again in a moment.',
+  };
+}
+
+function handleRouteError(
+  req: Request,
+  res: Response,
+  err: unknown,
+  routeName: string,
+  defaultFriendlyMessage?: string,
+) {
+  const {status, technicalMessage, friendlyMessage} = mapErrorStatus(err);
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const clientIp =
+    String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '')
+      .split(',')[0]
+      .trim();
+
+  void dispatchErrorReportEmail({
+    source: `server:${routeName}`,
+    endpoint: req.originalUrl || routeName,
+    httpStatus: status,
+    technicalMessage,
+    stack: err instanceof Error ? err.stack : undefined,
+    username: String(body.childName || body.studentName || body.username || 'Unknown Student'),
+    userEmail: String(body.userEmail || ''),
+    userId: String(body.userId || ''),
+    classLevel: body.classLevel !== undefined ? String(body.classLevel) : undefined,
+    boardCode: String(body.boardCode || ''),
+    boardName: String(body.boardName || body.boardShort || ''),
+    languageName: String(body.languageName || body.parentLanguageName || ''),
+    languageCode: String(body.languageCode || ''),
+    userAgent: String(req.headers['user-agent'] || ''),
+    clientIp,
+  });
+
+  // Never send raw technical details to the student — return only a clean default message
+  res.status(status).json({error: defaultFriendlyMessage || friendlyMessage});
 }
 
 async function startServer() {
@@ -490,6 +531,59 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({status: 'ok', app: 'Boli-Guru'});
+  });
+
+  // Client-side error telemetry -> emailed to developer (adityadadgal71@gmail.com)
+  app.post('/api/report-error', (req: Request, res: Response) => {
+    try {
+      const clientIp =
+        String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '')
+          .split(',')[0]
+          .trim();
+      if (isReportRateLimited(clientIp)) {
+        res.status(202).json({received: true});
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const technicalMessage = String(body.technicalMessage || '').trim();
+      if (!technicalMessage) {
+        res.status(200).json({received: false});
+        return;
+      }
+      void dispatchErrorReportEmail({
+        source: String(body.source || 'client'),
+        technicalMessage,
+        stack: typeof body.stack === 'string' ? body.stack : undefined,
+        username: typeof body.username === 'string' ? body.username : undefined,
+        userEmail: typeof body.userEmail === 'string' ? body.userEmail : undefined,
+        userId: typeof body.userId === 'string' ? body.userId : undefined,
+        classLevel:
+          typeof body.classLevel === 'number' || typeof body.classLevel === 'string'
+            ? body.classLevel
+            : undefined,
+        boardCode: typeof body.boardCode === 'string' ? body.boardCode : undefined,
+        boardName: typeof body.boardName === 'string' ? body.boardName : undefined,
+        languageName: typeof body.languageName === 'string' ? body.languageName : undefined,
+        languageCode: typeof body.languageCode === 'string' ? body.languageCode : undefined,
+        screen: typeof body.screen === 'string' ? body.screen : undefined,
+        url: typeof body.url === 'string' ? body.url : undefined,
+        userAgent:
+          typeof body.userAgent === 'string'
+            ? body.userAgent
+            : String(req.headers['user-agent'] || ''),
+        clientIp,
+        extra:
+          body.extra && typeof body.extra === 'object' && !Array.isArray(body.extra)
+            ? (body.extra as Record<string, unknown>)
+            : undefined,
+      });
+      res.status(200).json({received: true});
+    } catch {
+      res.status(200).json({received: false});
+    }
   });
 
   // 1. Talk Live with Boli-Guru — conversational Class 1-5 tutor (supports optional inline book photo)
@@ -579,8 +673,13 @@ STRICT ON-TOPIC & GRADE-BOUNDARY GUARDRAILS (NEVER WANDER OFF-TOPIC):
         },
       });
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/tutor',
+        'Boli-Guru could not reply right now. Please try speaking or sending again.',
+      );
     }
   });
 
@@ -710,8 +809,13 @@ Return JSON matching the schema with:
         },
       });
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/textbook',
+        'We could not read this textbook page right now. Please try again in a moment.',
+      );
     }
   });
 
@@ -766,8 +870,13 @@ Return JSON: result ("Great Job!" / "Almost There!" / "Good Try!"), feedback (1 
         },
       });
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/textbook/evaluate',
+        'We could not check your answer right now. Please try again.',
+      );
     }
   });
 
@@ -837,8 +946,13 @@ Write a concise, kid-friendly 2-3 sentence study summary in simple ${String(lang
 
       res.json({studyInfo});
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/textbook/study-info',
+        'Extra study notes are unavailable right now. Please try again later.',
+      );
     }
   });
 
@@ -1005,8 +1119,13 @@ Return ONLY a valid JSON array (no extra prose before or after) where each item 
         },
       });
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/textbook/discover',
+        'Could not update textbooks right now. Your saved chapters are still ready.',
+      );
     }
   });
 
@@ -1115,8 +1234,13 @@ Write every field strictly in clear, natural ${String(languageName)} (${String(l
         questions,
       });
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/quiz',
+        'Could not start the quiz right now. Please try again in a moment.',
+      );
     }
   });
 
@@ -1174,8 +1298,13 @@ Return JSON with:
 
       res.json({report});
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/parent-report',
+        'Could not refresh the weekly report right now. Please try again shortly.',
+      );
     }
   });
 
@@ -1419,33 +1548,35 @@ Return JSON with:
       const base64Audio = await ttsAudioCache.getOrCompute(cacheKey, async () => {
         const ttsAi = getTtsClient();
         const synthesize = (includeLangCode: boolean) =>
-          ttsAi.models.generateContent({
-            model: 'gemini-3.8-flash-lite-tts',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: cleanText,
-                    speechMetadata: {
-                      style: voiceProfile.style,
+          withGeminiSlot(() =>
+            ttsAi.models.generateContent({
+              model: 'gemini-3.8-flash-lite-tts',
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: cleanText,
+                      speechMetadata: {
+                        style: voiceProfile.style,
+                      },
                     },
+                  ],
+                },
+              ],
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  ...(includeLangCode && voiceProfile.ttsLanguageCode
+                    ? {languageCode: voiceProfile.ttsLanguageCode}
+                    : {}),
+                  voiceConfig: {
+                    prebuiltVoiceConfig: {voiceName: voiceProfile.voiceName},
                   },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                ...(includeLangCode && voiceProfile.ttsLanguageCode
-                  ? {languageCode: voiceProfile.ttsLanguageCode}
-                  : {}),
-                voiceConfig: {
-                  prebuiltVoiceConfig: {voiceName: voiceProfile.voiceName},
                 },
               },
-            },
-          });
+            }),
+          );
 
         let response;
         try {
@@ -1474,47 +1605,104 @@ Return JSON with:
         voiceLocale: voiceProfile.code,
       });
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/tts',
+        'Voice playback is taking a moment. Please try again.',
+      );
     }
   });
 
-  // 6. Fallback Microphone Audio Transcription (Gemini 3.5 Transcribe)
+  // 6. Fallback Microphone Audio Transcription (Gemini 3.5 Transcribe on v1beta + Multimodal Fallback)
   app.post('/api/transcribe', async (req: Request, res: Response) => {
     try {
-      const {audioBase64 = '', mimeType = 'audio/webm', languageName = 'Marathi'} = req.body || {};
+      const {
+        audioBase64 = '',
+        mimeType = 'audio/webm',
+        languageName = 'Marathi',
+        languageCode = '',
+      } = (req.body || {}) as {
+        audioBase64?: string;
+        mimeType?: string;
+        languageName?: string;
+        languageCode?: string;
+      };
       if (!audioBase64) {
         res.status(400).json({error: 'Audio recording is required.'});
         return;
       }
 
-      const ai = getAiClient();
-      const response = await retryOnRateLimit(
-        () =>
-          ai.models.generateContent({
-            model: 'gemini-3.5-transcribe',
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: String(mimeType || 'audio/webm'),
-                    data: String(audioBase64),
-                  },
-                },
-                {
-                  text: `Transcribe what the student spoke accurately in ${languageName}. Return only the spoken text without any extra commentary.`,
-                },
-              ],
-            },
-          }),
-        [0, 1200, 2600],
-      );
+      // Strip codec parameters (e.g. "audio/mp4;codecs=mp4a.40.2" -> "audio/mp4") and normalize aliases
+      const rawMime = String(mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+      const normalizedMime =
+        rawMime === 'audio/m4a' || rawMime === 'audio/x-m4a' || rawMime === 'video/mp4'
+          ? 'audio/mp4'
+          : rawMime === 'audio/x-wav' || rawMime === 'audio/wave'
+            ? 'audio/wav'
+            : rawMime === 'audio/mpeg3' || rawMime === 'audio/x-mpeg-3'
+              ? 'audio/mp3'
+              : rawMime || 'audio/webm';
 
-      const transcript = (response.text || '').trim();
+      const cleanLangName = String(languageName || 'English (India)').trim().slice(0, 80);
+      const cleanLangCode = String(languageCode || '').trim().slice(0, 24);
+      const langHint = cleanLangCode ? `${cleanLangName} (${cleanLangCode})` : cleanLangName;
+
+      const audioPart = {
+        inlineData: {
+          mimeType: normalizedMime,
+          data: String(audioBase64),
+        },
+      };
+      const promptPart = {
+        text: `Transcribe what the Indian student spoke accurately in ${langHint}. Use the natural script for ${cleanLangName} (or English if the student spoke in English). Return ONLY the spoken words without any extra commentary or quotation marks.`,
+      };
+
+      let transcript = '';
+      try {
+        // gemini-3.5-transcribe is served on v1beta (not v1)
+        const betaAi = getTtsClient();
+        const primaryResponse = await retryOnRateLimit(
+          () =>
+            withGeminiSlot(() =>
+              betaAi.models.generateContent({
+                model: 'gemini-3.5-transcribe',
+                contents: {
+                  parts: [audioPart, promptPart],
+                },
+              }),
+            ),
+          [0, 1000, 2200],
+        );
+        transcript = (primaryResponse.text || '').trim();
+      } catch (primaryErr) {
+        if (isPrepaymentDepletedError(primaryErr) || isSpendingCapError(primaryErr)) {
+          throw primaryErr;
+        }
+        // Fall back seamlessly to standard multimodal Gemini models on v1
+        transcript = '';
+      }
+
+      if (!transcript) {
+        const ai = getAiClient();
+        const fallbackResponse = await generateWithFallback(ai, {
+          contents: {
+            parts: [audioPart, promptPart],
+          },
+        });
+        transcript = (fallbackResponse.text || '').trim();
+      }
+
       res.json({transcript});
     } catch (err) {
-      const {status, message} = mapErrorStatus(err);
-      res.status(status).json({error: message});
+      handleRouteError(
+        req,
+        res,
+        err,
+        '/api/transcribe',
+        'We could not catch your voice clearly. Tap the mic to try again or type below.',
+      );
     }
   });
 

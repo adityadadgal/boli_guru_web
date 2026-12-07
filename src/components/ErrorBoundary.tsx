@@ -1,5 +1,6 @@
 import {Component, type ErrorInfo, type ReactNode} from 'react';
 import {AlertCircle, RefreshCw} from 'lucide-react';
+import {reportClientError} from '../utils/errorReporter';
 
 interface Props {
   children: ReactNode;
@@ -7,21 +8,23 @@ interface Props {
 
 interface State {
   hasError: boolean;
-  message: string;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = {hasError: false, message: ''};
+  state: State = {hasError: false};
 
-  static getDerivedStateFromError(error: Error): State {
+  static getDerivedStateFromError(): State {
     return {
       hasError: true,
-      message: error?.message || 'Something went wrong while loading Boli-Guru.',
     };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('Boli-Guru ErrorBoundary caught:', error, info);
+    reportClientError({
+      source: 'React.ErrorBoundary',
+      error,
+      extra: {componentStack: info.componentStack || ''},
+    });
   }
 
   render() {
